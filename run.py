@@ -97,6 +97,15 @@ def main():
 
     # ── Step 1: Backend ────────────────────────────────────────
     print(f"\n[1] Starting Backend  (http://localhost:{BACKEND_PORT})...")
+    
+    # Auto-check python requirements
+    try:
+        import uvicorn
+    except ImportError:
+        print("  Installing missing backend Python dependencies...")
+        req_file = os.path.join(backend_dir, "requirements.txt")
+        subprocess.run([sys.executable, "-m", "pip", "install", "-r", req_file], check=True)
+
     backend_proc = subprocess.Popen(
         [sys.executable, "-m", "uvicorn", "main:app",
          "--host", "0.0.0.0", "--port", str(BACKEND_PORT)],
@@ -104,7 +113,7 @@ def main():
     )
     procs.append(backend_proc)
 
-    if not wait_for_port(BACKEND_PORT, timeout=15):
+    if not wait_for_port(BACKEND_PORT, timeout=30):
         print("  ERROR: Backend failed to start.")
         backend_proc.terminate()
         sys.exit(1)
