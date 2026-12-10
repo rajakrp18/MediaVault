@@ -161,6 +161,14 @@ def start_bulk_download(req: BulkDownloadRequest, background_tasks: BackgroundTa
     return {"success": True, "job_ids": job_ids}
 
 
+@app.get("/api/jobs/{job_id}")
+def get_job_status(job_id: str):
+    job = job_manager.get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    return {"success": True, "job": job}
+
+
 @app.get("/api/progress/{job_id}")
 async def get_progress_stream(job_id: str):
     job = job_manager.get_job(job_id)

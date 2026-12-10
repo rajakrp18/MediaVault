@@ -2,13 +2,166 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="description" content="MediaVault - Universal Video, Audio, Playlist & Link Downloader supporting 1,000+ sites with real-time progress and ID3 metadata tagging." />
-    <title>MediaVault — Universal Video, Audio & Playlist Downloader</title>
+
+    <!-- Primary SEO Meta -->
+    <title>MediaVault Studio — Free 4K Video, MP3 Audio &amp; Playlist Downloader</title>
+    <meta
+      name="description"
+      content="MediaVault Studio extracts 4K MP4 videos, 320 kbps MP3/M4A/WAV audio with embedded ID3 cover art, full playlists, and bulk URL batches from 1,000+ platforms with real-time progress and one-click ZIP export."
+    />
+    <meta
+      name="keywords"
+      content="video downloader, youtube to mp3 320kbps, 4k mp4 downloader, playlist downloader zip, bulk video downloader, yt-dlp web ui, audio extractor, id3 cover art downloader, mediavault"
+    />
+    <meta name="author" content="MediaVault Studio" />
+    <meta
+      name="robots"
+      content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1"
+    />
+    <meta name="theme-color" content="#07080b" />
+    <link rel="canonical" href="__SITE_URL__/" />
+    <link rel="icon" href="/favicon.ico" sizes="48x48" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/site.webmanifest" />
+    <link rel="alternate" type="text/plain" title="LLM Context" href="/llms.txt" />
+
+    <!-- Open Graph / Social Sharing -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="MediaVault Studio" />
+    <meta property="og:title" content="MediaVault Studio — 4K Video, 320kbps Audio &amp; Playlist Extractor" />
+    <meta
+      property="og:description"
+      content="Extract single videos, full playlists, and multi-link batches in 4K MP4 or tagged MP3/M4A/WAV with live stream telemetry and ZIP export."
+    />
+    <meta property="og:url" content="__SITE_URL__/" />
+    <meta property="og:image" content="__SITE_URL__/og-image.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="MediaVault Studio web interface for 4K video, audio, and playlist extraction" />
+    <meta property="og:locale" content="en_US" />
+
+    <!-- Twitter / X Card -->
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="MediaVault Studio — 4K Video, Audio &amp; Playlist Extractor" />
+    <meta
+      name="twitter:description"
+      content="Fast, ad-free web studio for 4K MP4 merging, 320kbps MP3 extraction with ID3 artwork, playlist indexing, and ZIP download."
+    />
+    <meta name="twitter:image" content="__SITE_URL__/og-image.png" />
+
+    <!-- Structured Data: SoftwareApplication + HowTo + FAQPage (SEO & AI Search) -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "WebApplication",
+            "name": "MediaVault Studio",
+            "url": "__SITE_URL__/",
+            "image": "__SITE_URL__/og-image.png",
+            "applicationCategory": "MultimediaApplication",
+            "operatingSystem": "Web, Windows, macOS, Linux",
+            "browserRequirements": "Requires JavaScript and HTML5 media support",
+            "description": "Universal video, audio, playlist, and direct link extraction studio powered by yt-dlp, FFmpeg, FastAPI, and React.",
+            "offers": {
+              "@type": "Offer",
+              "price": "0",
+              "priceCurrency": "USD"
+            },
+            "featureList": [
+              "Single video extraction up to 4K (2160p) MP4 with pre-download size estimates",
+              "Audio extraction in 320 kbps MP3 with automatic ID3v2 cover art, M4A, and lossless WAV",
+              "Instant flat playlist indexing with track filtering and batch ZIP export",
+              "Multi-link bulk download queue with per-URL live status",
+              "Built-in browser media library and HTML5 audio/video preview player"
+            ]
+          },
+          {
+            "@type": "HowTo",
+            "name": "How to Use MediaVault Studio Online",
+            "description": "Step-by-step guide showing what links and options to enter to extract video, audio, or playlists online.",
+            "step": [
+              {
+                "@type": "HowToStep",
+                "name": "Choose a workspace mode",
+                "text": "Select Single Media for one link, Playlist for a full playlist URL containing ?list=, or Bulk Links to paste multiple URLs one per line."
+              },
+              {
+                "@type": "HowToStep",
+                "name": "Paste a valid media URL",
+                "text": "Enter a full https:// link from YouTube, Vimeo, TikTok, X/Twitter, SoundCloud, or a direct .mp4/.mp3 file URL, then click Fetch Stream or Extract Playlist."
+              },
+              {
+                "@type": "HowToStep",
+                "name": "Pick format and quality preset",
+                "text": "Select Video (MP4) up to 4K or Audio (MP3 320 kbps, M4A, or WAV), review the estimated file size, and click Start Download."
+              },
+              {
+                "@type": "HowToStep",
+                "name": "Save to your device",
+                "text": "Watch real-time progress, speed, and ETA, then click Save to Device or Download All as ZIP for playlists and bulk batches."
+              }
+            ]
+          },
+          {
+            "@type": "FAQPage",
+            "mainEntity": [
+              {
+                "@type": "Question",
+                "name": "What do I need to enter to download a video or audio file online?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Simply paste a full https:// URL into Single Media, click Fetch Stream, choose Video (MP4) or Audio (MP3/M4A/WAV) and quality, then click Start Download and Save to Device. No account, password, or API key is needed when Auth: cookies.txt is active."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "What URL format should I enter in the Playlist tab?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Enter a playlist URL containing a list= parameter, such as https://www.youtube.com/playlist?list=..., then click Extract Playlist. You can filter tracks, check or uncheck items, and export everything together as a ZIP file."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Why does the header sometimes say Waking Engine for up to 60 seconds?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "The cloud backend runs on Render's free tier, which puts idle containers to sleep after 15 minutes of inactivity. Wait 45 to 60 seconds on the first visit until the badge turns green (Engine Ready)."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Do I need to configure Cookie Settings or Backend Endpoint online?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Regular online visitors do not need to change Settings when the Auth badge shows cookies.txt. Settings only needs input if you are pointing the frontend to your own self-hosted backend URL or running locally with browser cookies."
+                }
+              }
+            ]
+          }
+        ]
+      }
+    </script>
   </head>
   <body>
     <div id="root"></div>
+    <noscript>
+      <main style="max-width: 760px; margin: 40px auto; padding: 24px; font-family: system-ui, sans-serif; color: #e2e8f0; background: #0b0e14; border-radius: 16px;">
+        <h1>MediaVault Studio — 4K Video, Audio &amp; Playlist Downloader</h1>
+        <p>MediaVault extracts MP4 video (up to 4K), 320 kbps MP3 with ID3 cover art, M4A/WAV audio, playlists, and bulk URL batches from 1,000+ platforms.</p>
+        <h2>What to Enter Online</h2>
+        <ul>
+          <li><strong>Single Media:</strong> Paste one full https:// video, audio, or direct media URL and click Fetch Stream.</li>
+          <li><strong>Playlist:</strong> Paste a playlist link containing <code>?list=</code>, select tracks, and export as ZIP.</li>
+          <li><strong>Bulk Links:</strong> Paste multiple https:// URLs (one per line) to download sequentially.</li>
+        </ul>
+        <p>Please enable JavaScript in your browser to use MediaVault Studio.</p>
+      </main>
+    </noscript>
     <script type="module" src="/src/main.jsx"></script>
   </body>
 </html>

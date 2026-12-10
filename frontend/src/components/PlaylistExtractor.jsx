@@ -1,12 +1,38 @@
-import React, { useState, useEffect } from 'react';
-import { ListVideo, CheckSquare, Square, Download, Video, Music, Sparkles, RefreshCw, AlertCircle, Clock, CheckCircle, Zap, ShieldCheck, Timer, FolderDown } from 'lucide-react';
+import React, { useState, useEffect, useRef } from 'react';
+import {
+  ListVideo,
+  CheckSquare,
+  Square,
+  Download,
+  Video,
+  Music,
+  RefreshCw,
+  AlertCircle,
+  Clock,
+  CheckCircle2,
+  Zap,
+  Timer,
+  FolderDown,
+  ClipboardPaste,
+  Search,
+  ArrowRight,
+  X,
+} from 'lucide-react';
+import { formatDuration, formatBytes, downloadZipArchive } from '../lib/api';
 
-export default function PlaylistExtractor({ API_BASE, onDownloadSuccess }) {
+export default function PlaylistExtractor({
+  API_BASE,
+  onDownloadSuccess,
+  onSwitchToSingle,
+  incomingUrl,
+}) {
   const [url, setUrl] = useState('');
   const [loading, setLoading] = useState(false);
   const [playlist, setPlaylist] = useState(null);
   const [selectedIndices, setSelectedIndices] = useState([]);
+  const [trackFilter, setTrackFilter] = useState('');
   const [error, setError] = useState(null);
+  const [singleVideoDetectedUrl, setSingleVideoDetectedUrl] = useState(null);
 
   const [formatType, setFormatType] = useState('video');
   const [quality, setQuality] = useState('Best Quality');
@@ -14,35 +40,41 @@ export default function PlaylistExtractor({ API_BASE, onDownloadSuccess }) {
   const [batchDownloading, setBatchDownloading] = useState(false);
   const [batchStatus, setBatchStatus] = useState(null);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
-  const [completedFiles, setCompletedFiles] = useState([]);
+  const [completedFiles, setCompletedFiles] = useState({});
+  const [trackStates, setTrackStates] = useState({});
+  const [zipLoading, setZipLoading] = useState(false);
 
-  // Timer for batch elapsed time counter
+  const onDownloadSuccessRef = useRef(onDownloadSuccess);
   useEffect(() => {
-    let interval = null;
-    if (batchDownloading) {
-      interval = setInterval(() => {
-        setElapsedSeconds((prev) => prev + 1);
-      }, 1000);
-    } else {
-      clearInterval(interval);
-    }
+    onDownloadSuccessRef.current = onDownloadSuccess;
+  }, [onDownloadSuccess]);
+
+  useEffect(() => {
+    if (!batchDownloading) return;
+    const interval = setInterval(() => {
+      setElapsedSeconds((prev) => prev + 1);
+    }, 1000);
     return () => clearInterval(interval);
   }, [batchDownloading]);
 
-  const handleFetchPlaylist = async (e) => {
-    if (e) e.preventDefault();
-    if (!url.trim()) return;
+  const fetchPlaylistForUrl = async (targetUrl) => {
+    const clean = targetUrl.trim();
+    if (!clean) return;
 
     setLoading(true);
     setError(null);
+    setSingleVideoDetectedUrl(null);
     setPlaylist(null);
     setBatchStatus(null);
+    setCompletedFiles({});
+    setTrackStates({});
+    setTrackFilter('');
 
     try {
       const res = await fetch(`${API_BASE}/api/info`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: url.trim() })
+        body: JSON.stringify({ url: clean }),
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
@@ -50,7 +82,8 @@ export default function PlaylistExtractor({ API_BASE, onDownloadSuccess }) {
       }
 
       if (data.data.type !== 'playlist') {
-        throw new Error('This URL is a single video, not a playlist. Switch to the Single Media tab!');
+        setSingleVideoDetectedUrl(clean);
+        throw new Error('This URL points to a single video rather than a playlist.');
       }
 
       setPlaylist(data.data);
@@ -64,8 +97,35 @@ export default function PlaylistExtractor({ API_BASE, onDownloadSuccess }) {
     }
   };
 
+  useEffect(() => {
+    if (incomingUrl?.url) {
+      setUrl(incomingUrl.url);
+      fetchPlaylistForUrl(incomingUrl.url);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [incomingUrl?.nonce]);
+
+  const handleFetchPlaylist = async (e) => {
+    if (e) e.preventDefault();
+    await fetchPlaylistForUrl(url);
+  };
+
+  const handlePaste = async () => {
+    try {
+      const text = await navigator.clipboard.readText();
+      if (text) setUrl(text.trim());
+    } catch {
+      // clipboard permission may be denied
+    }
+  };
+
+  const handleFormatSwitch = (nextFormat) => {
+    setFormatType(nextFormat);
+    setQuality(nextFormat === 'video' ? 'Best Quality' : '320 kbps (High)');
+  };
+
   const toggleSelectAll = () => {
-    if (!playlist || !playlist.entries) return;
+    if (!playlist?.entries) return;
     if (selectedIndices.length === playlist.entries.length) {
       setSelectedIndices([]);
     } else {
@@ -74,284 +134,369 @@ export default function PlaylistExtractor({ API_BASE, onDownloadSuccess }) {
   };
 
   const toggleSelectIndex = (idx) => {
-    if (selectedIndices.includes(idx)) {
-      setSelectedIndices(selectedIndices.filter((i) => i !== idx));
-    } else {
-      setSelectedIndices([...selectedIndices, idx]);
-    }
+    setSelectedIndices((prev) =>
+      prev.includes(idx) ? prev.filter((i) => i !== idx) : [...prev, idx]
+    );
   };
 
   const estimateTime = (count, format) => {
-    if (format === 'audio') {
-      const seconds = count * 5; // ~5 secs per audio track
-      if (seconds < 60) return `~${seconds} seconds`;
-      const m = Math.floor(seconds / 60);
-      return `~${m} minute${m > 1 ? 's' : ''}`;
-    } else {
-      const seconds = count * 20; // ~20 secs per 1080p video
-      const m = Math.floor(seconds / 60);
-      const s = seconds % 60;
-      return m > 0 ? `~${m}m ${s}s` : `~${s} seconds`;
-    }
+    if (count === 0) return '0s';
+    const seconds = format === 'audio' ? count * 12 : count * 22;
+    if (seconds < 60) return `~${seconds}s`;
+    const m = Math.floor(seconds / 60);
+    const s = seconds % 60;
+    return s > 0 ? `~${m}m ${s}s` : `~${m}m`;
   };
 
-  // Helper to wait until a single item download job completes via SSE stream
-  const executeDownloadJobSync = (itemUrl, onProgressUpdate) => {
-    return new Promise(async (resolve) => {
-      try {
-        const res = await fetch(`${API_BASE}/api/download`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            url: itemUrl,
-            mode: 'playlist',
-            format_type: formatType,
-            quality: quality,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success || !data.job_id) {
-          resolve(false);
-          return;
-        }
+  const executeDownloadJobSync = async (itemUrl, onProgressUpdate) => {
+    try {
+      const res = await fetch(`${API_BASE}/api/download`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          url: itemUrl,
+          mode: 'playlist',
+          format_type: formatType,
+          quality,
+        }),
+      });
+      const data = await res.json();
+      if (!data.success || !data.job_id) {
+        return false;
+      }
 
-        const jobId = data.job_id;
-        const eventSource = new EventSource(`${API_BASE}/api/progress/${jobId}`);
+      return await new Promise((resolve) => {
+        let settled = false;
+        let pollTimer = null;
+        const eventSource = new EventSource(`${API_BASE}/api/progress/${data.job_id}`);
+
+        const finish = (value) => {
+          if (settled) return;
+          settled = true;
+          eventSource.close();
+          if (pollTimer) clearInterval(pollTimer);
+          resolve(value);
+        };
+
+        const handleUpdate = (update) => {
+          if (!update || typeof update !== 'object') return;
+          if (onProgressUpdate) onProgressUpdate(update);
+
+          if (update.status === 'completed') {
+            finish(update.filename || true);
+          } else if (update.status === 'error') {
+            finish(false);
+          }
+        };
+
+        const startPolling = () => {
+          if (settled || pollTimer) return;
+          pollTimer = setInterval(async () => {
+            try {
+              const r = await fetch(`${API_BASE}/api/jobs/${data.job_id}`);
+              if (!r.ok) return;
+              const payload = await r.json();
+              if (payload?.job) handleUpdate(payload.job);
+            } catch {
+              // ignore transient poll error
+            }
+          }, 1000);
+        };
 
         eventSource.addEventListener('update', (e) => {
           try {
-            // sse_starlette sends job data directly as JSON string in e.data
-            const update = JSON.parse(e.data);
-            if (!update || typeof update !== 'object') return;
-            if (onProgressUpdate) onProgressUpdate(update);
-
-            if (update.status === 'completed') {
-              eventSource.close();
-              resolve(update.filename || true);
-            } else if (update.status === 'error') {
-              eventSource.close();
-              resolve(false);
-            }
+            handleUpdate(JSON.parse(e.data));
           } catch (err) {
-            console.error('SSE parse error:', err, e.data);
+            console.error('SSE parse error:', err);
+            startPolling();
           }
         });
 
         eventSource.onerror = () => {
           eventSource.close();
-          resolve(false);
+          startPolling();
         };
-      } catch (err) {
-        console.error('Job error:', err);
-        resolve(false);
-      }
-    });
+      });
+    } catch (err) {
+      console.error('Job error:', err);
+      return false;
+    }
   };
 
   const handleStartBatchDownload = async () => {
     if (!playlist || selectedIndices.length === 0) return;
 
+    const orderedIndices = [...selectedIndices].sort((a, b) => a - b);
     setBatchDownloading(true);
     setElapsedSeconds(0);
     setError(null);
+    setCompletedFiles({});
+    setTrackStates(
+      Object.fromEntries(orderedIndices.map((idx) => [idx, 'queued']))
+    );
 
-    const itemsToDownload = selectedIndices.map((idx) => playlist.entries[idx]);
     setBatchStatus({
-      total: itemsToDownload.length,
+      total: orderedIndices.length,
       current: 0,
       completed: 0,
       failed: 0,
       currentTitle: 'Initializing batch queue...',
+      itemStage: 'Queued',
       itemProgress: 0,
-      itemSpeed: '0 B/s',
+      itemSpeed: 'Initializing...',
+      itemDownloadedBytes: 0,
+      itemTotalBytes: 0,
     });
 
-    // Reset completed files list for new batch
-    setCompletedFiles([]);
-    
-    for (let i = 0; i < itemsToDownload.length; i++) {
-      const item = itemsToDownload[i];
+    for (let i = 0; i < orderedIndices.length; i++) {
+      const trackIdx = orderedIndices[i];
+      const item = playlist.entries[trackIdx];
+
+      setTrackStates((prev) => ({ ...prev, [trackIdx]: 'downloading' }));
       setBatchStatus((prev) => ({
         ...prev,
         current: i + 1,
         currentTitle: item.title,
+        itemStage: 'Starting...',
         itemProgress: 0,
-        itemSpeed: 'Starting...',
+        itemSpeed: 'Connecting...',
+        itemDownloadedBytes: 0,
+        itemTotalBytes: 0,
       }));
 
       const result = await executeDownloadJobSync(item.url, (update) => {
         setBatchStatus((prev) => ({
           ...prev,
+          itemStage: update.stage || update.status || 'Downloading...',
           itemProgress: update.progress || 0,
           itemSpeed: update.speed || 'Downloading...',
+          itemDownloadedBytes: update.downloaded_bytes || 0,
+          itemTotalBytes: update.total_bytes || 0,
         }));
       });
 
       if (result) {
+        setTrackStates((prev) => ({ ...prev, [trackIdx]: 'completed' }));
         setBatchStatus((prev) => ({ ...prev, completed: prev.completed + 1 }));
         if (typeof result === 'string') {
-          // Store the downloaded filename mapped to the item index
-          setCompletedFiles((prev) => {
-            const newList = [...prev];
-            newList[selectedIndices[i]] = result;
-            return newList;
-          });
+          setCompletedFiles((prev) => ({ ...prev, [trackIdx]: result }));
         }
       } else {
+        setTrackStates((prev) => ({ ...prev, [trackIdx]: 'error' }));
         setBatchStatus((prev) => ({ ...prev, failed: prev.failed + 1 }));
       }
     }
 
     setBatchDownloading(false);
-    if (onDownloadSuccess) onDownloadSuccess();
+    if (onDownloadSuccessRef.current) onDownloadSuccessRef.current();
   };
 
   const handleDownloadZip = async () => {
-    const filenames = completedFiles.filter(Boolean);
+    const filenames = Object.values(completedFiles).filter(Boolean);
     if (filenames.length === 0) return;
-
+    setZipLoading(true);
     try {
-      const res = await fetch(`${API_BASE}/api/files/download-zip`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ filenames })
-      });
-
-      if (!res.ok) {
-        console.error('Failed to create zip');
-        return;
-      }
-
-      // Create a blob URL to trigger the browser download
-      const blob = await res.blob();
-      const url = window.URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.style.display = 'none';
-      a.href = url;
-      a.download = `MediaVault_Playlist_${filenames.length}_items.zip`;
-      document.body.appendChild(a);
-      a.click();
-      window.URL.revokeObjectURL(url);
-      document.body.removeChild(a);
+      await downloadZipArchive(API_BASE, filenames, 'MediaVault_Playlist');
     } catch (err) {
-      console.error('ZIP download error:', err);
+      setError(err.message);
+    } finally {
+      setZipLoading(false);
     }
   };
 
-  const formatDuration = (secs) => {
-    if (!secs) return 'N/A';
-    const m = Math.floor(secs / 60);
-    const s = Math.floor(secs % 60);
-    return `${m}:${s < 10 ? '0' : ''}${s}`;
-  };
+  const filteredEntries = playlist?.entries
+    ? playlist.entries
+        .map((item, idx) => ({ item, idx }))
+        .filter(({ item }) => {
+          if (!trackFilter.trim()) return true;
+          const q = trackFilter.toLowerCase();
+          return (
+            item.title?.toLowerCase().includes(q) ||
+            item.uploader?.toLowerCase().includes(q)
+          );
+        })
+    : [];
 
   return (
-    <div className="w-full space-y-6">
+    <div className="w-full space-y-5">
       {/* Input Hero Card */}
-      <div className="glass-panel p-6 sm:p-8">
-        <div className="flex items-center gap-3 mb-3">
-          <div className="p-2.5 rounded-xl bg-cyan-500/20 text-cyan-400 border border-cyan-500/30">
+      <section className="studio-panel p-5 sm:p-8">
+        <div className="flex items-center gap-3 mb-5">
+          <div className="p-2.5 rounded-xl bg-accent-soft text-accent border shrink-0">
             <ListVideo className="w-5 h-5" />
           </div>
           <div>
-            <h2 className="text-xl font-extrabold text-heading tracking-tight">Playlist Extractor & Selective Downloader</h2>
-            <p className="text-xs text-muted">Instantly index full playlists, select tracks, and batch download in audio/video format</p>
+            <h2 className="text-lg sm:text-xl font-bold text-heading tracking-tight">
+              Playlist Extractor &amp; Batch Queue
+            </h2>
+            <p className="text-xs text-muted">
+              Flat-index full playlists in under a second, pick specific tracks, and export individually or as ZIP
+            </p>
           </div>
         </div>
 
-        <form onSubmit={handleFetchPlaylist} className="mt-5 flex flex-col sm:flex-row gap-3">
-          <input
-            type="text"
-            value={url}
-            onChange={(e) => setUrl(e.target.value)}
-            placeholder="Paste Playlist URL (e.g. https://www.youtube.com/playlist?list=...)"
-            className="input-glass flex-1"
-          />
+        <form onSubmit={handleFetchPlaylist} className="flex flex-col sm:flex-row gap-3">
+          <div className="relative flex-1">
+            <input
+              type="text"
+              value={url}
+              onChange={(e) => setUrl(e.target.value)}
+              placeholder="Paste Playlist URL (e.g. https://www.youtube.com/playlist?list=...)"
+              className="input-studio pr-24"
+            />
+            <div className="absolute right-2.5 top-1/2 -translate-y-1/2 flex items-center gap-1.5">
+              {!url && (
+                <button
+                  type="button"
+                  onClick={handlePaste}
+                  className="text-xs font-semibold px-2.5 py-1.5 rounded-lg bg-subtle hover:bg-[var(--surface-hover)] text-muted hover:text-heading border border-subtle flex items-center gap-1 transition-colors cursor-pointer"
+                  title="Paste from clipboard"
+                >
+                  <ClipboardPaste className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Paste</span>
+                </button>
+              )}
+              {url && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUrl('');
+                    setPlaylist(null);
+                    setError(null);
+                  }}
+                  className="text-xs font-semibold p-1.5 rounded-lg bg-subtle hover:bg-[var(--surface-hover)] text-muted hover:text-heading border border-subtle transition-colors cursor-pointer"
+                  title="Clear URL"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          </div>
+
           <button
             type="submit"
             disabled={loading || !url.trim()}
-            className="btn-primary"
+            className="btn-primary py-3 px-6"
           >
             {loading ? (
               <>
-                <RefreshCw className="w-4 h-4 animate-spin" /> Indexing Playlist...
+                <RefreshCw className="w-4 h-4 animate-spin" />
+                <span>Indexing...</span>
               </>
             ) : (
               <>
-                <Zap className="w-4 h-4" /> Extract Playlist
+                <Zap className="w-4 h-4" />
+                <span>Extract Playlist</span>
               </>
             )}
           </button>
         </form>
 
+        <p className="mt-2.5 text-[11px] text-muted">
+          Requires a public/unlisted playlist URL containing <span className="font-mono-num text-body">?list=...</span> (you can filter &amp; pick tracks after indexing).
+        </p>
+
         {error && (
-          <div className="mt-4 p-4 rounded-xl bg-red-500/10 border border-red-500/30 text-red-400 flex items-start gap-3 text-sm">
-            <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" />
-            <div>
-              <strong className="font-semibold block mb-0.5">Playlist Extraction Error</strong>
-              {error}
+          <div className="mt-4 p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-400 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-sm animate-fadeIn">
+            <div className="flex items-start gap-3">
+              <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" />
+              <div>
+                <strong className="font-semibold block text-heading">Playlist Extraction Error</strong>
+                <span className="text-xs sm:text-sm">{error}</span>
+              </div>
             </div>
+            {singleVideoDetectedUrl && onSwitchToSingle && (
+              <button
+                type="button"
+                onClick={() => onSwitchToSingle(singleVideoDetectedUrl)}
+                className="btn-secondary text-xs shrink-0"
+              >
+                <span>Open in Single Media</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
         )}
-      </div>
+      </section>
 
-      {/* Playlist Items & Selection Checklist */}
+      {/* Playlist Overview & Selection Checklist */}
       {playlist && (
-        <div className="glass-panel p-6 sm:p-8 space-y-6 animate-fadeIn">
-          {/* Header Info */}
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6 pb-6 border-b border-white/10">
-            <div>
-              <span className="inline-block text-[11px] font-bold tracking-wider uppercase px-3 py-1 rounded-full bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 mb-2">
-                Playlist Indexing Complete
-              </span>
-              <h3 className="text-2xl font-extrabold text-white leading-snug">{playlist.title}</h3>
-              <p className="text-xs text-gray-400 mt-1">
-                Channel: <span className="text-gray-200 font-semibold">{playlist.uploader}</span> •{' '}
-                <span className="text-cyan-400 font-bold">{playlist.item_count} Tracks Found</span>
-              </p>
+        <section className="studio-panel p-5 sm:p-8 space-y-5 animate-fadeIn">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5 pb-5 border-b border-subtle">
+            <div className="flex items-start gap-4 min-w-0">
+              {playlist.thumbnail && (
+                <img
+                  src={playlist.thumbnail}
+                  alt={playlist.title}
+                  className="hidden sm:block w-28 aspect-video object-cover rounded-xl border border-subtle shrink-0"
+                />
+              )}
+              <div className="min-w-0">
+                <span className="inline-block text-[11px] font-bold tracking-wider uppercase px-2.5 py-0.5 rounded-md bg-accent-soft text-accent border mb-1.5">
+                  Playlist Indexed
+                </span>
+                <h3 className="text-xl sm:text-2xl font-bold text-heading leading-snug truncate">
+                  {playlist.title}
+                </h3>
+                <p className="text-xs text-muted mt-1">
+                  Creator: <span className="text-heading font-semibold">{playlist.uploader}</span> •{' '}
+                  <span className="text-accent font-semibold font-mono-num">
+                    {playlist.item_count} Tracks
+                  </span>
+                </p>
+              </div>
             </div>
 
-            {/* Batch Format & Quality Controls */}
-            <div className="p-4 rounded-2xl bg-black/40 border border-white/5 space-y-3 shrink-0">
-              <span className="block text-[11px] font-bold text-gray-300 uppercase tracking-wider">Global Batch Format</span>
-              <div className="flex flex-wrap items-center gap-3">
-                <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-white/5 border border-white/10">
+            {/* Global Format Controls */}
+            <div className="studio-card p-3.5 space-y-2.5 shrink-0">
+              <span className="block text-[10px] font-bold text-muted uppercase tracking-wider">
+                Batch Format &amp; Preset
+              </span>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[var(--input-bg)] border border-subtle">
                   <button
                     type="button"
-                    onClick={() => setFormatType('video')}
-                    className={`py-1.5 px-3 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all ${
-                      formatType === 'video' ? 'bg-indigo-600 text-white shadow' : 'text-gray-400 hover:text-white'
+                    onClick={() => handleFormatSwitch('video')}
+                    className={`py-1.5 px-3 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer ${
+                      formatType === 'video'
+                        ? 'bg-accent-soft text-heading border border-strong'
+                        : 'text-muted hover:text-heading border border-transparent'
                     }`}
                   >
-                    <Video className="w-3.5 h-3.5 text-indigo-300" /> Video (MP4)
+                    <Video className="w-3.5 h-3.5 text-accent" /> Video
                   </button>
                   <button
                     type="button"
-                    onClick={() => setFormatType('audio')}
-                    className={`py-1.5 px-3 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all ${
-                      formatType === 'audio' ? 'bg-pink-600 text-white shadow' : 'text-gray-400 hover:text-white'
+                    onClick={() => handleFormatSwitch('audio')}
+                    className={`py-1.5 px-3 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer ${
+                      formatType === 'audio'
+                        ? 'bg-accent-soft text-heading border border-strong'
+                        : 'text-muted hover:text-heading border border-transparent'
                     }`}
                   >
-                    <Music className="w-3.5 h-3.5 text-pink-300" /> Audio (MP3)
+                    <Music className="w-3.5 h-3.5 text-accent" /> Audio
                   </button>
                 </div>
 
                 <select
                   value={quality}
                   onChange={(e) => setQuality(e.target.value)}
-                  className="select-glass text-xs py-2"
+                  className="select-studio text-xs py-2"
                 >
                   {formatType === 'video' ? (
                     <>
                       <option value="Best Quality">Best Quality</option>
                       <option value="1080p">1080p Full HD</option>
                       <option value="720p">720p HD</option>
+                      <option value="480p">480p SD</option>
                     </>
                   ) : (
                     <>
-                      <option value="320 kbps (High)">320 kbps (High)</option>
-                      <option value="256 kbps (Medium)">256 kbps (Medium)</option>
-                      <option value="128 kbps (Standard)">128 kbps</option>
+                      <option value="320 kbps (High)">320 kbps MP3</option>
+                      <option value="256 kbps (Medium)">256 kbps MP3</option>
+                      <option value="128 kbps (Standard)">128 kbps MP3</option>
+                      <option value="M4A (AAC High)">M4A (AAC)</option>
+                      <option value="WAV (Lossless)">WAV (Lossless)</option>
                     </>
                   )}
                 </select>
@@ -359,9 +504,9 @@ export default function PlaylistExtractor({ API_BASE, onDownloadSuccess }) {
             </div>
           </div>
 
-          {/* Action Bar & Time Estimate Card */}
-          <div className="flex flex-col sm:flex-row items-center justify-between gap-4 p-4 rounded-2xl bg-indigo-500/10 border border-indigo-500/20">
-            <div className="flex items-center gap-3">
+          {/* Selection & Filter Toolbar */}
+          <div className="studio-card p-3.5 flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-3">
               <button
                 type="button"
                 onClick={toggleSelectAll}
@@ -369,25 +514,39 @@ export default function PlaylistExtractor({ API_BASE, onDownloadSuccess }) {
               >
                 {selectedIndices.length === playlist.entries.length ? (
                   <>
-                    <CheckSquare className="w-4 h-4 text-indigo-400" /> Deselect All
+                    <CheckSquare className="w-4 h-4 text-accent" />
+                    <span>Deselect All</span>
                   </>
                 ) : (
                   <>
-                    <Square className="w-4 h-4 text-gray-400" /> Select All ({playlist.entries.length})
+                    <Square className="w-4 h-4 text-muted" />
+                    <span>Select All ({playlist.entries.length})</span>
                   </>
                 )}
               </button>
 
-              <span className="text-xs text-gray-300 font-medium">
-                <strong className="text-cyan-400 font-bold text-sm">{selectedIndices.length}</strong> of {playlist.entries.length} items selected
+              <span className="text-xs text-muted font-mono-num">
+                <strong className="text-heading">{selectedIndices.length}</strong> /{' '}
+                {playlist.entries.length} selected
               </span>
             </div>
 
-            <div className="flex items-center gap-4 w-full sm:w-auto justify-between sm:justify-end">
-              <div className="text-right text-xs text-gray-400 hidden sm:block">
-                <span className="block text-[10px] uppercase font-semibold text-gray-500">Estimated Batch Time</span>
-                <span className="font-bold text-indigo-300 flex items-center justify-end gap-1">
-                  <Timer className="w-3.5 h-3.5" />
+            <div className="flex flex-wrap items-center gap-3 justify-between md:justify-end">
+              <div className="relative flex-1 sm:flex-initial sm:w-56">
+                <Search className="w-3.5 h-3.5 text-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={trackFilter}
+                  onChange={(e) => setTrackFilter(e.target.value)}
+                  placeholder="Filter tracks..."
+                  className="input-studio py-2 pl-9 pr-3 text-xs"
+                />
+              </div>
+
+              <div className="hidden sm:block text-right text-xs">
+                <span className="block text-[10px] uppercase text-muted font-semibold">Est. Time</span>
+                <span className="font-bold text-heading font-mono-num inline-flex items-center gap-1">
+                  <Timer className="w-3.5 h-3.5 text-accent" />
                   {estimateTime(selectedIndices.length, formatType)}
                 </span>
               </div>
@@ -396,59 +555,85 @@ export default function PlaylistExtractor({ API_BASE, onDownloadSuccess }) {
                 type="button"
                 disabled={batchDownloading || selectedIndices.length === 0}
                 onClick={handleStartBatchDownload}
-                className="btn-primary py-2.5 px-6 text-sm"
+                className="btn-primary py-2.5 px-5 text-xs sm:text-sm"
               >
-                <Download className="w-4 h-4" /> Download Selected ({selectedIndices.length})
+                <Download className="w-4 h-4" />
+                <span>Download ({selectedIndices.length})</span>
               </button>
             </div>
           </div>
 
-          {/* Video List Table */}
-          <div className="space-y-2 max-h-[500px] overflow-y-auto pr-2">
-            {playlist.entries.map((item, idx) => {
+          {/* Track List */}
+          <div className="space-y-2 max-h-[460px] overflow-y-auto pr-1">
+            {filteredEntries.map(({ item, idx }) => {
               const isSelected = selectedIndices.includes(idx);
+              const tState = trackStates[idx];
               return (
                 <div
                   key={idx}
                   onClick={() => toggleSelectIndex(idx)}
-                  className={`flex items-center gap-4 p-3.5 rounded-xl border transition-all cursor-pointer ${
+                  className={`flex items-center gap-3.5 p-3 rounded-xl border transition-all cursor-pointer ${
                     isSelected
-                      ? 'bg-indigo-950/40 border-indigo-500/40 text-white shadow-md'
-                      : 'bg-white/5 border-white/5 text-gray-400 hover:bg-white/10'
+                      ? 'bg-accent-soft border-strong text-heading'
+                      : 'bg-subtle border-subtle text-muted hover:bg-[var(--surface-hover)]'
                   }`}
                 >
-                  <button type="button" className="text-indigo-400 shrink-0">
-                    {isSelected ? <CheckSquare className="w-5 h-5 text-indigo-400" /> : <Square className="w-5 h-5 text-gray-600" />}
-                  </button>
+                  <span className="shrink-0">
+                    {isSelected ? (
+                      <CheckSquare className="w-4 h-4 text-accent" />
+                    ) : (
+                      <Square className="w-4 h-4 text-muted" />
+                    )}
+                  </span>
 
-                  <span className="text-xs font-mono font-bold text-gray-500 w-6 shrink-0">#{idx + 1}</span>
+                  <span className="text-xs font-mono-num font-semibold text-muted w-7 shrink-0">
+                    #{idx + 1}
+                  </span>
 
                   {item.thumbnail ? (
-                    <img src={item.thumbnail} alt={item.title} className="w-16 h-10 object-cover rounded-lg bg-black/40 shrink-0 border border-white/10" />
+                    <img
+                      src={item.thumbnail}
+                      alt={item.title}
+                      className="w-16 h-10 object-cover rounded-lg bg-black/30 shrink-0 border border-subtle"
+                    />
                   ) : (
-                    <div className="w-16 h-10 bg-gray-800 rounded-lg shrink-0 flex items-center justify-center text-[10px] text-gray-500">No img</div>
+                    <div className="w-16 h-10 bg-subtle rounded-lg shrink-0 flex items-center justify-center text-[10px] text-muted border border-subtle">
+                      N/A
+                    </div>
                   )}
 
                   <div className="flex-1 min-w-0">
-                    <h4 className="text-sm font-semibold text-white truncate">{item.title}</h4>
-                    <p className="text-xs text-gray-400 truncate">{item.uploader}</p>
+                    <h4 className="text-sm font-semibold text-heading truncate">{item.title}</h4>
+                    <p className="text-xs text-muted truncate">{item.uploader}</p>
                   </div>
 
-                  <div className="flex flex-col items-end gap-1 shrink-0">
-                    {item.duration > 0 && (
-                      <span className="text-xs text-gray-400 flex items-center gap-1 font-mono">
-                        <Clock className="w-3.5 h-3.5 text-gray-500" /> {formatDuration(item.duration)}
+                  <div className="flex items-center gap-2.5 shrink-0">
+                    {tState === 'downloading' && (
+                      <span className="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-accent-soft text-accent inline-flex items-center gap-1">
+                        <RefreshCw className="w-3 h-3 animate-spin" /> Downloading
                       </span>
                     )}
+                    {tState === 'error' && (
+                      <span className="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-rose-500/15 text-rose-400">
+                        Failed
+                      </span>
+                    )}
+
+                    {item.duration > 0 && (
+                      <span className="hidden sm:inline-flex text-xs text-muted items-center gap-1 font-mono-num">
+                        <Clock className="w-3 h-3" /> {formatDuration(item.duration)}
+                      </span>
+                    )}
+
                     {completedFiles[idx] && (
                       <a
                         href={`${API_BASE}/api/files/download/${encodeURIComponent(completedFiles[idx])}`}
                         target="_blank"
                         rel="noreferrer"
-                        className="btn-primary py-1 px-3 mt-1 text-[10px] uppercase font-bold flex items-center gap-1.5 shadow"
                         onClick={(e) => e.stopPropagation()}
+                        className="btn-primary py-1.5 px-3 text-[11px]"
                       >
-                        <Download className="w-3 h-3" /> Save File
+                        <Download className="w-3 h-3" /> Save
                       </a>
                     )}
                   </div>
@@ -456,81 +641,103 @@ export default function PlaylistExtractor({ API_BASE, onDownloadSuccess }) {
               );
             })}
           </div>
-        </div>
+        </section>
       )}
 
-      {/* Batch Progress Bar Widget */}
+      {/* Batch Progress Telemetry */}
       {batchStatus && (
-        <div className="glass-panel p-6 space-y-4 animate-fadeIn">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <div className="p-2 rounded-xl bg-cyan-500/20 text-cyan-400">
+        <section className="studio-panel p-5 sm:p-6 space-y-4 animate-fadeIn">
+          <div className="flex items-center justify-between gap-4">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="p-2.5 rounded-xl bg-accent-soft text-accent border shrink-0">
                 {batchDownloading ? (
-                  <RefreshCw className="w-5 h-5 text-cyan-400 animate-spin" />
+                  <RefreshCw className="w-5 h-5 animate-spin" />
                 ) : (
-                  <CheckCircle className="w-5 h-5 text-emerald-400" />
+                  <CheckCircle2 className="w-5 h-5 text-emerald-500" />
                 )}
               </div>
-              <div>
-                <h4 className="text-sm font-bold text-white">
-                  Downloading Item {batchStatus.current} of {batchStatus.total} ({Math.round((batchStatus.completed / batchStatus.total) * 100)}%)
+              <div className="min-w-0">
+                <h4 className="text-sm font-bold text-heading font-mono-num">
+                  Track {batchStatus.current} / {batchStatus.total} • {batchStatus.itemStage || 'Processing'}
                 </h4>
-                <p className="text-xs text-gray-400 truncate max-w-md">
-                  Active: <span className="text-gray-200 font-semibold">{batchStatus.currentTitle}</span>
+                <p className="text-xs text-muted truncate max-w-md">
+                  <span className="text-heading font-medium">{batchStatus.currentTitle}</span>
+                  {batchStatus.itemTotalBytes > 0 && (
+                    <span className="ml-2 font-mono-num text-accent">
+                      ({formatBytes(batchStatus.itemDownloadedBytes)} / {formatBytes(batchStatus.itemTotalBytes)})
+                    </span>
+                  )}
                 </p>
               </div>
             </div>
 
-            <div className="text-right">
-              <span className="font-mono text-xs font-semibold text-cyan-400 block">
-                {batchStatus.itemSpeed}
-              </span>
-              <span className="font-mono text-2xl font-extrabold text-transparent bg-clip-text bg-gradient-to-r from-cyan-400 to-emerald-400">
+            <div className="text-right shrink-0">
+              <span className="font-mono-num text-xs text-muted block">{batchStatus.itemSpeed}</span>
+              <span className="font-mono-num text-2xl font-extrabold gradient-text">
                 {batchStatus.itemProgress || 0}%
               </span>
             </div>
           </div>
 
-          <div className="w-full bg-black/60 rounded-full h-3.5 overflow-hidden p-0.5 border border-white/10">
+          <div className="progress-track">
             <div
-              className="progress-bar-fill"
-              style={{ width: `${batchStatus.itemProgress || 0}%` }}
-            ></div>
+              className="progress-fill"
+              style={{ width: `${Math.min(100, Math.max(0, batchStatus.itemProgress || 0))}%` }}
+            />
           </div>
 
-          <div className="grid grid-cols-3 gap-3 text-xs text-gray-400 pt-1">
-            <div className="p-2.5 rounded-xl bg-white/5 border border-white/5">
-              <span className="block text-[10px] uppercase text-gray-500">Saved Files</span>
-              <strong className="text-emerald-400 text-sm font-bold">{batchStatus.completed}</strong>
+          <div className="grid grid-cols-3 gap-3 text-xs">
+            <div className="studio-card p-3">
+              <span className="block text-[10px] uppercase text-muted tracking-wider">Saved</span>
+              <strong className="text-emerald-500 text-sm font-bold font-mono-num">
+                {batchStatus.completed}
+              </strong>
             </div>
 
-            <div className="p-2.5 rounded-xl bg-white/5 border border-white/5">
-              <span className="block text-[10px] uppercase text-gray-500">Failed / Skipped</span>
-              <strong className="text-red-400 text-sm font-bold">{batchStatus.failed}</strong>
+            <div className="studio-card p-3">
+              <span className="block text-[10px] uppercase text-muted tracking-wider">Failed</span>
+              <strong className="text-rose-400 text-sm font-bold font-mono-num">
+                {batchStatus.failed}
+              </strong>
             </div>
 
-            <div className="p-2.5 rounded-xl bg-white/5 border border-white/5">
-              <span className="block text-[10px] uppercase text-gray-500">Total Time Elapsed</span>
-              <strong className="text-white text-sm font-bold">{formatDuration(elapsedSeconds)}</strong>
+            <div className="studio-card p-3">
+              <span className="block text-[10px] uppercase text-muted tracking-wider">Elapsed</span>
+              <strong className="text-heading text-sm font-bold font-mono-num">
+                {formatDuration(elapsedSeconds)}
+              </strong>
             </div>
           </div>
 
           {!batchDownloading && batchStatus.completed > 0 && (
-            <div className="mt-4 p-4 rounded-xl bg-indigo-500/10 border border-indigo-500/30 text-indigo-300 flex flex-col sm:flex-row items-center justify-between gap-3 text-sm animate-fadeIn">
-              <div className="flex items-center gap-2">
-                <CheckCircle className="w-5 h-5 shrink-0" />
-                <span className="font-medium text-white">Batch extraction finished successfully!</span>
+            <div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex flex-col sm:flex-row items-center justify-between gap-3 text-sm animate-fadeIn">
+              <div className="flex items-center gap-2.5 text-emerald-500">
+                <CheckCircle2 className="w-5 h-5 shrink-0" />
+                <span className="font-semibold">
+                  Batch finished ({batchStatus.completed} file{batchStatus.completed > 1 ? 's' : ''} saved)
+                </span>
               </div>
               <button
                 type="button"
+                disabled={zipLoading}
                 onClick={handleDownloadZip}
-                className="btn-primary py-2 px-5 text-xs flex items-center gap-2"
+                className="btn-primary py-2 px-5 text-xs"
               >
-                <FolderDown className="w-4 h-4" /> Download as ZIP ({batchStatus.completed} files)
+                {zipLoading ? (
+                  <>
+                    <RefreshCw className="w-4 h-4 animate-spin" />
+                    <span>Bundling ZIP...</span>
+                  </>
+                ) : (
+                  <>
+                    <FolderDown className="w-4 h-4" />
+                    <span>Download All as ZIP ({batchStatus.completed})</span>
+                  </>
+                )}
               </button>
             </div>
           )}
-        </div>
+        </section>
       )}
     </div>
   );

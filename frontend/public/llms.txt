@@ -1,0 +1,19 @@
+# MediaVault Studio
+
+> Universal web media extraction studio for downloading single videos (up to 4K MP4), high-bitrate audio (MP3 320 kbps with embedded ID3 cover art, M4A, WAV), full playlists, and bulk URL batches with real-time progress telemetry and one-click ZIP export.
+
+## Key Capabilities
+- **Single Media Extractor**: Inspects streams from 1,000+ supported platforms (YouTube, Vimeo, X/Twitter, TikTok, SoundCloud, direct media URLs) with pre-download file size estimates.
+- **Playlist Extractor**: Flat-indexes playlists in ~1 second, supports track search/filtering, selective checkboxes, and single-click ZIP download of all completed items.
+- **Multi-Link Bulk Queue**: Sequential multi-URL download queue with per-link live progress, error reporting, and ZIP export.
+- **Saved Media Library**: Built-in HTML5 audio/video preview player, file search/filtering, multi-select ZIP export, and individual download/delete controls.
+
+## What Users Enter Online
+1. **Single Media**: Paste one video, audio, or direct media URL (`https://...`), click **Fetch Stream**, select Video (MP4) or Audio (MP3/M4A/WAV) and quality preset, then click **Start Download** and **Save to Device**.
+2. **Playlist**: Paste a playlist URL containing `list=` (`https://www.youtube.com/playlist?list=...`), click **Extract Playlist**, check desired tracks, pick batch format, click **Download**, then **Download All as ZIP**.
+3. **Bulk Links**: Paste multiple `https://` URLs (one per line), choose format/preset, and click **Download All**.
+4. **Settings (Optional)**: No login or API key is required when the header displays `Auth: cookies.txt`. Advanced users can switch the Backend API Endpoint between Cloud (Render) and Local (`http://localhost:8008`).
+
+## Detailed Documentation
+- [Full Reference & User Guide](__SITE_URL__/llms-full.txt): Complete input specification, troubleshooting, architecture, and REST/SSE API documentation.
+- [Web App](__SITE_URL__/): Interactive MediaVault Studio web interface.

@@ -1,33 +1,66 @@
-import React, { useState, useEffect } from 'react';
-import { Search, Download, Video, Music, Sparkles, AlertCircle, Clock, Eye, CheckCircle, RefreshCw, Zap, Gauge } from 'lucide-react';
+import React, { useState, useEffect, useRef } from 'react';
+import {
+  Search,
+  Download,
+  Video,
+  Music,
+  Sparkles,
+  AlertCircle,
+  Clock,
+  Eye,
+  CheckCircle2,
+  RefreshCw,
+  Zap,
+  Gauge,
+  ClipboardPaste,
+  ListVideo,
+  ArrowRight,
+  X,
+  HardDrive,
+} from 'lucide-react';
+import { formatDuration, formatBytes, formatCompactNumber } from '../lib/api';
 
-export default function SingleDownloader({ API_BASE, onDownloadSuccess }) {
+const EXTRA_AUDIO_PRESETS = ['M4A (AAC High)', 'WAV (Lossless)'];
+
+export default function SingleDownloader({
+  API_BASE,
+  onDownloadSuccess,
+  onSwitchToPlaylist,
+  incomingUrl,
+}) {
   const [url, setUrl] = useState('');
   const [loadingInfo, setLoadingInfo] = useState(false);
   const [mediaInfo, setMediaInfo] = useState(null);
   const [error, setError] = useState(null);
 
-  const [formatType, setFormatType] = useState('video'); // 'video' or 'audio'
+  const [formatType, setFormatType] = useState('video');
   const [quality, setQuality] = useState('Best Quality');
 
   const [downloading, setDownloading] = useState(false);
   const [jobId, setJobId] = useState(null);
   const [progressData, setProgressData] = useState(null);
 
-  const handleFetchInfo = async (e) => {
-    if (e) e.preventDefault();
-    if (!url.trim()) return;
+  const onDownloadSuccessRef = useRef(onDownloadSuccess);
+  useEffect(() => {
+    onDownloadSuccessRef.current = onDownloadSuccess;
+  }, [onDownloadSuccess]);
+
+  const fetchInfoForUrl = async (targetUrl) => {
+    const clean = targetUrl.trim();
+    if (!clean) return;
 
     setLoadingInfo(true);
     setError(null);
     setMediaInfo(null);
     setProgressData(null);
+    setJobId(null);
+    setDownloading(false);
 
     try {
       const res = await fetch(`${API_BASE}/api/info`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: url.trim() })
+        body: JSON.stringify({ url: clean }),
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
@@ -43,18 +76,55 @@ export default function SingleDownloader({ API_BASE, onDownloadSuccess }) {
         }
       }
     } catch (err) {
-      setError(err.message || 'Failed to fetch media info. Please check the URL.');
+      setError(err.message || 'Failed to fetch media info. Check the URL or backend status.');
     } finally {
       setLoadingInfo(false);
     }
   };
+
+  useEffect(() => {
+    if (incomingUrl?.url) {
+      setUrl(incomingUrl.url);
+      fetchInfoForUrl(incomingUrl.url);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [incomingUrl?.nonce]);
+
+  const handleFetchInfo = async (e) => {
+    if (e) e.preventDefault();
+    await fetchInfoForUrl(url);
+  };
+
+  const handlePaste = async () => {
+    try {
+      const text = await navigator.clipboard.readText();
+      if (text) {
+        setUrl(text.trim());
+      }
+    } catch {
+      // clipboard permission may not be granted
+    }
+  };
+
+  const selectedEstimatedBytes =
+    formatType === 'video'
+      ? mediaInfo?.video_quality_sizes?.[quality] || 0
+      : mediaInfo?.audio_quality_sizes?.[quality] || 0;
 
   const handleStartDownload = async () => {
     if (!url.trim()) return;
 
     setDownloading(true);
     setError(null);
-    setProgressData({ status: 'queued', progress: 0, speed: 'Initializing stream...', eta: 'Calculating...' });
+    setProgressData({
+      status: 'queued',
+      stage: 'Queued for extraction...',
+      progress: 0,
+      downloaded_bytes: 0,
+      total_bytes: selectedEstimatedBytes,
+      speed: 'Initializing...',
+      eta: 'Calculating...',
+    });
 
     try {
       const res = await fetch(`${API_BASE}/api/download`, {
@@ -64,8 +134,8 @@ export default function SingleDownloader({ API_BASE, onDownloadSuccess }) {
           url: url.trim(),
           mode: 'single',
           format_type: formatType,
-          quality: quality
-        })
+          quality,
+        }),
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
@@ -79,306 +149,450 @@ export default function SingleDownloader({ API_BASE, onDownloadSuccess }) {
     }
   };
 
-  // Listen to SSE progress updates
   useEffect(() => {
     if (!jobId) return;
 
+    let finished = false;
+    let pollTimer = null;
     const eventSource = new EventSource(`${API_BASE}/api/progress/${jobId}`);
 
-    // job_manager yields named 'update' events — must use addEventListener, not onmessage
+    const handleUpdate = (update) => {
+      if (!update || typeof update !== 'object') return;
+      setProgressData(update);
+
+      if (update.status === 'completed') {
+        finished = true;
+        setDownloading(false);
+        eventSource.close();
+        if (pollTimer) clearInterval(pollTimer);
+        if (onDownloadSuccessRef.current) onDownloadSuccessRef.current();
+      } else if (update.status === 'error') {
+        finished = true;
+        setError(update.error || 'Download failed. Verify YouTube cookies in Settings.');
+        setDownloading(false);
+        eventSource.close();
+        if (pollTimer) clearInterval(pollTimer);
+      }
+    };
+
+    const startPollingFallback = () => {
+      if (finished || pollTimer) return;
+      pollTimer = setInterval(async () => {
+        try {
+          const r = await fetch(`${API_BASE}/api/jobs/${jobId}`);
+          if (!r.ok) return;
+          const payload = await r.json();
+          if (payload?.job) handleUpdate(payload.job);
+        } catch {
+          // keep polling gently until completion
+        }
+      }, 1000);
+    };
+
     eventSource.addEventListener('update', (e) => {
       try {
-        const update = JSON.parse(e.data);
-        if (!update || typeof update !== 'object') return;
-        setProgressData(update);
-
-        if (update.status === 'completed') {
-          setDownloading(false);
-          eventSource.close();
-          if (onDownloadSuccess) onDownloadSuccess();
-        } else if (update.status === 'error') {
-          setError(update.error || 'Download failed. Check if cookies are configured in Settings.');
-          setDownloading(false);
-          eventSource.close();
-        }
+        handleUpdate(JSON.parse(e.data));
       } catch (err) {
-        console.error('Error parsing SSE event:', err, e.data);
+        console.error('Error parsing SSE event:', err);
+        startPollingFallback();
       }
     });
 
-    eventSource.onerror = (err) => {
-      console.error('SSE Error:', err);
+    eventSource.onerror = () => {
       eventSource.close();
+      if (!finished) {
+        startPollingFallback();
+      }
     };
 
     return () => {
       eventSource.close();
+      if (pollTimer) clearInterval(pollTimer);
     };
   }, [jobId, API_BASE]);
 
-  const formatDuration = (secs) => {
-    if (!secs) return 'N/A';
-    const m = Math.floor(secs / 60);
-    const s = Math.floor(secs % 60);
-    return `${m}:${s < 10 ? '0' : ''}${s}`;
-  };
+  const audioOptions = [
+    ...(mediaInfo?.audio_qualities || ['320 kbps (High)', '256 kbps (Medium)', '128 kbps (Standard)']),
+    ...EXTRA_AUDIO_PRESETS,
+  ];
 
-  const formatBytes = (bytes) => {
-    if (!bytes || bytes <= 0) return '0 MB';
-    return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
-  };
+  const viewsLabel = formatCompactNumber(mediaInfo?.view_count);
 
   return (
-    <div className="w-full space-y-6">
-      {/* Input Hero Card */}
-      <div className="glass-panel p-6 sm:p-8">
-        <div className="flex items-center gap-3 mb-3">
-          <div className="p-2.5 rounded-xl bg-indigo-500/20 text-indigo-400 border border-indigo-500/30">
-            <Sparkles className="w-5 h-5" />
-          </div>
-          <div>
-            <h2 className="text-xl font-extrabold text-heading tracking-tight">Single Media Downloader</h2>
-            <p className="text-xs text-muted">Download high quality video (MP4) or extract audio (MP3 320kbps)</p>
+    <div className="w-full space-y-5">
+      {/* Extraction Command Panel */}
+      <section className="studio-panel p-5 sm:p-8">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-5">
+          <div className="flex items-center gap-3">
+            <div className="p-2.5 rounded-xl bg-accent-soft text-accent border shrink-0">
+              <Sparkles className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="text-lg sm:text-xl font-bold text-heading tracking-tight">
+                Single Media Extractor
+              </h2>
+              <p className="text-xs text-muted">
+                Inspect streams and export MP4 video (up to 4K) or tagged MP3 / M4A / WAV audio
+              </p>
+            </div>
           </div>
         </div>
 
-        <form onSubmit={handleFetchInfo} className="mt-5 flex flex-col sm:flex-row gap-3">
+        <form onSubmit={handleFetchInfo} className="flex flex-col sm:flex-row gap-3">
           <div className="relative flex-1">
             <input
               type="text"
               value={url}
               onChange={(e) => setUrl(e.target.value)}
-              placeholder="Paste video or audio URL (YouTube, Vimeo, Twitter/X, TikTok...)"
-              className="input-glass pr-20"
+              placeholder="Paste video, audio, or direct media URL..."
+              className="input-studio pr-24"
             />
-            {url && (
-              <button
-                type="button"
-                onClick={() => { setUrl(''); setMediaInfo(null); setError(null); }}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-semibold px-2.5 py-1 rounded-lg bg-gray-800 text-gray-400 hover:text-white border border-white/10"
-              >
-                Clear
-              </button>
-            )}
+            <div className="absolute right-2.5 top-1/2 -translate-y-1/2 flex items-center gap-1.5">
+              {!url && (
+                <button
+                  type="button"
+                  onClick={handlePaste}
+                  className="text-xs font-semibold px-2.5 py-1.5 rounded-lg bg-subtle hover:bg-[var(--surface-hover)] text-muted hover:text-heading border border-subtle flex items-center gap-1 transition-colors cursor-pointer"
+                  title="Paste from clipboard"
+                >
+                  <ClipboardPaste className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Paste</span>
+                </button>
+              )}
+              {url && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUrl('');
+                    setMediaInfo(null);
+                    setError(null);
+                    setProgressData(null);
+                  }}
+                  className="text-xs font-semibold p-1.5 rounded-lg bg-subtle hover:bg-[var(--surface-hover)] text-muted hover:text-heading border border-subtle transition-colors cursor-pointer"
+                  title="Clear URL"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
           </div>
+
           <button
             type="submit"
             disabled={loadingInfo || !url.trim()}
-            className="btn-primary"
+            className="btn-primary py-3 px-6"
           >
             {loadingInfo ? (
               <>
-                <RefreshCw className="w-4 h-4 animate-spin" /> Extracting...
+                <RefreshCw className="w-4 h-4 animate-spin" />
+                <span>Analyzing...</span>
               </>
             ) : (
               <>
-                <Search className="w-4 h-4" /> Fetch Options
+                <Search className="w-4 h-4" />
+                <span>Fetch Stream</span>
               </>
             )}
           </button>
         </form>
 
+        <p className="mt-2.5 text-[11px] text-muted">
+          Enter one full <span className="font-mono-num text-body">https://</span> link (YouTube watch/Shorts, Vimeo, TikTok, X, SoundCloud, or direct <span className="font-mono-num text-body">.mp4/.mp3</span> URL).
+        </p>
+
         {error && (
-          <div className="mt-4 p-4 rounded-xl bg-red-500/10 border border-red-500/30 text-red-400 flex items-start gap-3 text-sm">
+          <div className="mt-4 p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-400 flex items-start gap-3 text-sm animate-fadeIn">
             <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" />
-            <div>
-              <strong className="font-semibold block mb-0.5">Media Extraction Error</strong>
-              {error}
+            <div className="space-y-0.5">
+              <strong className="font-semibold block text-heading">Media Extraction Error</strong>
+              <p className="text-xs sm:text-sm leading-relaxed">{error}</p>
             </div>
           </div>
         )}
-      </div>
+      </section>
 
-      {/* Metadata Preview Card */}
-      {mediaInfo && (
-        <div className="glass-panel p-6 sm:p-8 animate-fadeIn">
+      {/* Snappy Skeleton Loader while Fetching Metadata */}
+      {loadingInfo && (
+        <section className="studio-panel p-5 sm:p-8 animate-pulse">
           <div className="flex flex-col lg:flex-row gap-6">
-            {/* Thumbnail */}
+            <div className="w-full lg:w-80 aspect-video rounded-2xl bg-subtle border border-subtle shrink-0" />
+            <div className="flex-1 space-y-4">
+              <div className="h-5 w-28 rounded-md bg-subtle" />
+              <div className="h-7 w-3/4 rounded-lg bg-subtle" />
+              <div className="h-4 w-40 rounded-md bg-subtle" />
+              <div className="h-28 w-full rounded-2xl bg-subtle border border-subtle" />
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* Playlist Detected Smart Handoff */}
+      {mediaInfo && mediaInfo.type === 'playlist' && (
+        <section className="studio-panel p-6 animate-fadeIn flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+          <div className="flex items-start gap-3.5">
+            <div className="p-3 rounded-xl bg-accent-soft text-accent border shrink-0">
+              <ListVideo className="w-5 h-5" />
+            </div>
+            <div>
+              <span className="text-[11px] font-bold uppercase tracking-wider text-accent">
+                Playlist URL Detected • {mediaInfo.item_count} Tracks
+              </span>
+              <h3 className="text-base sm:text-lg font-bold text-heading mt-0.5">{mediaInfo.title}</h3>
+              <p className="text-xs text-muted mt-0.5">
+                Use the Playlist Extractor to selectively check tracks and export a ZIP archive.
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => onSwitchToPlaylist && onSwitchToPlaylist(url.trim())}
+            className="btn-primary shrink-0"
+          >
+            <span>Open in Playlist Extractor</span>
+            <ArrowRight className="w-4 h-4" />
+          </button>
+        </section>
+      )}
+
+      {/* Single Media Preview & Format Studio */}
+      {mediaInfo && mediaInfo.type !== 'playlist' && (
+        <section className="studio-panel p-5 sm:p-8 animate-fadeIn">
+          <div className="flex flex-col lg:flex-row gap-6">
             {mediaInfo.thumbnail && (
-              <div className="relative w-full lg:w-80 aspect-video rounded-2xl overflow-hidden bg-black/60 border border-white/10 shrink-0 shadow-2xl">
+              <div className="relative w-full lg:w-80 aspect-video rounded-2xl overflow-hidden bg-black/50 border border-subtle shrink-0">
                 <img
                   src={mediaInfo.thumbnail}
                   alt={mediaInfo.title}
                   className="w-full h-full object-cover"
                 />
                 {mediaInfo.duration > 0 && (
-                  <div className="absolute bottom-3 right-3 px-2.5 py-1 bg-black/85 text-white text-xs font-bold rounded-lg backdrop-blur-md border border-white/10 flex items-center gap-1.5">
-                    <Clock className="w-3.5 h-3.5 text-indigo-400" />
+                  <div className="absolute bottom-2.5 right-2.5 px-2.5 py-1 bg-black/80 text-white text-xs font-mono-num font-semibold rounded-lg backdrop-blur-md border border-white/15 flex items-center gap-1.5">
+                    <Clock className="w-3 h-3" />
                     {formatDuration(mediaInfo.duration)}
                   </div>
                 )}
               </div>
             )}
 
-            {/* Content Details & Options */}
-            <div className="flex-1 space-y-4">
+            <div className="flex-1 space-y-4 min-w-0">
               <div>
-                <span className="inline-block text-[11px] font-bold tracking-wider uppercase px-3 py-1 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 mb-2">
-                  {mediaInfo.type === 'playlist' ? 'Playlist Link' : 'Media Track'}
-                </span>
-                <h3 className="text-xl font-bold text-white leading-snug line-clamp-2">{mediaInfo.title}</h3>
-                <p className="text-xs text-gray-400 mt-1">Channel / Creator: <span className="text-gray-200 font-semibold">{mediaInfo.uploader}</span></p>
+                <div className="flex flex-wrap items-center gap-2 mb-2">
+                  <span className="text-[11px] font-bold tracking-wider uppercase px-2.5 py-0.5 rounded-md bg-accent-soft text-accent border">
+                    Ready to Extract
+                  </span>
+                  {viewsLabel && (
+                    <span className="inline-flex items-center gap-1 text-xs text-muted font-mono-num">
+                      <Eye className="w-3.5 h-3.5" /> {viewsLabel} views
+                    </span>
+                  )}
+                  {selectedEstimatedBytes > 0 && (
+                    <span className="inline-flex items-center gap-1 text-xs text-muted font-mono-num">
+                      <HardDrive className="w-3.5 h-3.5" /> ~{formatBytes(selectedEstimatedBytes)}
+                    </span>
+                  )}
+                </div>
+                <h3 className="text-lg sm:text-xl font-bold text-heading leading-snug line-clamp-2">
+                  {mediaInfo.title}
+                </h3>
+                <p className="text-xs text-muted mt-1">
+                  Creator: <span className="text-heading font-semibold">{mediaInfo.uploader}</span>
+                </p>
               </div>
 
-              {/* Format Selectors */}
-              <div className="p-4 rounded-2xl bg-black/40 border border-white/5 space-y-4">
+              <div className="studio-card p-4 space-y-4">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
-                    <label className="block text-xs font-bold text-gray-300 uppercase tracking-wider mb-2">Download Format</label>
+                    <label className="block text-[11px] font-bold text-muted uppercase tracking-wider mb-2">
+                      Output Format
+                    </label>
                     <div className="grid grid-cols-2 gap-2">
                       <button
                         type="button"
                         onClick={() => {
                           setFormatType('video');
-                          if (mediaInfo.video_qualities?.length > 0) setQuality(mediaInfo.video_qualities[0]);
+                          setQuality(mediaInfo.video_qualities?.[0] || 'Best Quality');
                         }}
-                        className={`py-2.5 px-3 rounded-xl border text-xs font-semibold flex items-center justify-center gap-2 transition-all ${
+                        className={`py-2.5 px-3 rounded-xl border text-xs font-semibold flex items-center justify-center gap-2 transition-all cursor-pointer ${
                           formatType === 'video'
-                            ? 'bg-indigo-600/30 border-indigo-500 text-white shadow-lg shadow-indigo-500/25'
-                            : 'bg-white/5 border-white/10 text-gray-400 hover:text-white'
+                            ? 'bg-accent-soft text-heading border-strong shadow-sm'
+                            : 'bg-subtle border-subtle text-muted hover:text-heading'
                         }`}
                       >
-                        <Video className="w-4 h-4 text-indigo-400" /> Video (MP4)
+                        <Video className="w-4 h-4 text-accent" />
+                        <span>Video (MP4)</span>
                       </button>
 
                       <button
                         type="button"
                         onClick={() => {
                           setFormatType('audio');
-                          if (mediaInfo.audio_qualities?.length > 0) setQuality(mediaInfo.audio_qualities[0]);
+                          setQuality(audioOptions[0]);
                         }}
-                        className={`py-2.5 px-3 rounded-xl border text-xs font-semibold flex items-center justify-center gap-2 transition-all ${
+                        className={`py-2.5 px-3 rounded-xl border text-xs font-semibold flex items-center justify-center gap-2 transition-all cursor-pointer ${
                           formatType === 'audio'
-                            ? 'bg-pink-600/30 border-pink-500 text-white shadow-lg shadow-pink-500/25'
-                            : 'bg-white/5 border-white/10 text-gray-400 hover:text-white'
+                            ? 'bg-accent-soft text-heading border-strong shadow-sm'
+                            : 'bg-subtle border-subtle text-muted hover:text-heading'
                         }`}
                       >
-                        <Music className="w-4 h-4 text-pink-400" /> Audio (MP3)
+                        <Music className="w-4 h-4 text-accent" />
+                        <span>Audio</span>
                       </button>
                     </div>
                   </div>
 
                   <div>
-                    <label className="block text-xs font-bold text-gray-300 uppercase tracking-wider mb-2">Quality Preset</label>
+                    <label className="block text-[11px] font-bold text-muted uppercase tracking-wider mb-2">
+                      Quality / Codec Preset
+                    </label>
                     <select
                       value={quality}
                       onChange={(e) => setQuality(e.target.value)}
-                      className="select-glass w-full py-2.5"
+                      className="select-studio w-full"
                     >
-                      {formatType === 'video' ? (
-                        mediaInfo.video_qualities?.map((q) => (
-                          <option key={q} value={q}>{q}</option>
-                        )) || <option value="Best Quality">Best Quality</option>
-                      ) : (
-                        mediaInfo.audio_qualities?.map((q) => (
-                          <option key={q} value={q}>{q}</option>
-                        )) || <option value="320 kbps (High)">320 kbps (High)</option>
-                      )}
+                      {formatType === 'video'
+                        ? (mediaInfo.video_qualities || ['Best Quality']).map((q) => {
+                            const est = mediaInfo?.video_quality_sizes?.[q];
+                            return (
+                              <option key={q} value={q}>
+                                {est ? `${q} (~${formatBytes(est)})` : q}
+                              </option>
+                            );
+                          })
+                        : audioOptions.map((q) => {
+                            const est = mediaInfo?.audio_quality_sizes?.[q];
+                            return (
+                              <option key={q} value={q}>
+                                {est ? `${q} (~${formatBytes(est)})` : q}
+                              </option>
+                            );
+                          })}
                     </select>
                   </div>
                 </div>
 
-                <div className="pt-2 flex flex-col sm:flex-row items-center justify-between gap-3 border-t border-white/10">
-                  <span className="text-xs text-gray-400">
-                    Target: <strong className="text-indigo-300 font-bold">{formatType === 'video' ? 'MP4 Video' : 'MP3 Audio'} ({quality})</strong>
+                <div className="pt-3 flex flex-col sm:flex-row items-center justify-between gap-3 border-t border-subtle">
+                  <span className="text-xs text-muted">
+                    Target:{' '}
+                    <strong className="text-heading font-semibold">
+                      {formatType === 'video' ? 'MP4 Video' : 'Audio'} ({quality})
+                    </strong>
+                    {selectedEstimatedBytes > 0 && (
+                      <span className="ml-2 font-mono-num text-accent">
+                        • Est. {formatBytes(selectedEstimatedBytes)}
+                      </span>
+                    )}
                   </span>
                   <button
                     type="button"
                     disabled={downloading}
                     onClick={handleStartDownload}
-                    className="btn-primary text-sm py-2.5 px-6 w-full sm:w-auto"
+                    className="btn-primary py-2.5 px-6 text-sm w-full sm:w-auto"
                   >
-                    <Download className="w-4 h-4" /> Start Download Now
+                    <Download className="w-4 h-4" />
+                    <span>{downloading ? 'Extracting...' : 'Start Download'}</span>
                   </button>
                 </div>
               </div>
             </div>
           </div>
-        </div>
+        </section>
       )}
 
-      {/* Real-time Progress Bar Widget */}
+      {/* Live Stream Telemetry */}
       {progressData && (
-        <div className="glass-panel p-6 space-y-4 animate-fadeIn">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <div className="p-2 rounded-xl bg-indigo-500/20 text-indigo-400">
+        <section className="studio-panel p-5 sm:p-6 space-y-4 animate-fadeIn">
+          <div className="flex items-center justify-between gap-4">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="p-2.5 rounded-xl bg-accent-soft text-accent border shrink-0">
                 {progressData.status === 'completed' ? (
-                  <CheckCircle className="w-5 h-5 text-emerald-400" />
+                  <CheckCircle2 className="w-5 h-5 text-emerald-500" />
                 ) : (
-                  <RefreshCw className="w-5 h-5 text-indigo-400 animate-spin" />
+                  <RefreshCw className="w-5 h-5 animate-spin" />
                 )}
               </div>
-              <div>
-                <h4 className="text-sm font-bold text-white capitalize">{progressData.status}</h4>
-                <p className="text-xs text-gray-400">
+              <div className="min-w-0">
+                <h4 className="text-sm font-bold text-heading">
+                  {progressData.stage || progressData.status}
+                </h4>
+                <p className="text-xs text-muted font-mono-num truncate">
                   {progressData.total_bytes > 0
-                    ? `${formatBytes(progressData.downloaded_bytes)} of ${formatBytes(progressData.total_bytes)} downloaded`
-                    : 'Stream starting...'}
+                    ? `${formatBytes(progressData.downloaded_bytes)} / ${formatBytes(progressData.total_bytes)}`
+                    : selectedEstimatedBytes > 0
+                      ? `Est. ${formatBytes(selectedEstimatedBytes)} • Connecting stream...`
+                      : 'Negotiating media stream...'}
                 </p>
               </div>
             </div>
 
-            <div className="text-right">
-              <span className="font-mono text-2xl font-extrabold text-transparent bg-clip-text bg-gradient-to-r from-indigo-400 to-cyan-400">
-                {progressData.progress || 0}%
+            <div className="text-right shrink-0">
+              <span className="font-mono-num text-2xl font-extrabold gradient-text">
+                {Math.round((progressData.progress || 0) * 10) / 10}%
               </span>
             </div>
           </div>
 
-          {/* Glowing Animated Progress Bar */}
-          <div className="w-full bg-black/60 rounded-full h-3.5 overflow-hidden p-0.5 border border-white/10 relative">
+          <div className="progress-track">
             <div
-              className="progress-bar-fill"
+              className="progress-fill"
               style={{ width: `${Math.min(100, Math.max(0, progressData.progress || 0))}%` }}
-            ></div>
+            />
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-1 text-xs text-gray-400">
-            <div className="p-2.5 rounded-xl bg-white/5 border border-white/5 flex items-center gap-2">
-              <Zap className="w-4 h-4 text-indigo-400" />
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs">
+            <div className="studio-card p-3 flex items-center gap-2.5">
+              <Zap className="w-4 h-4 text-accent shrink-0" />
               <div>
-                <span className="block text-[10px] text-gray-500 uppercase">Speed</span>
-                <span className="font-semibold text-white">{progressData.speed || 'Calculating...'}</span>
+                <span className="block text-[10px] text-muted uppercase tracking-wider">Throughput</span>
+                <span className="font-semibold text-heading font-mono-num">
+                  {progressData.speed || 'Calculating...'}
+                </span>
               </div>
             </div>
 
-            <div className="p-2.5 rounded-xl bg-white/5 border border-white/5 flex items-center gap-2">
-              <Gauge className="w-4 h-4 text-cyan-400" />
+            <div className="studio-card p-3 flex items-center gap-2.5">
+              <Gauge className="w-4 h-4 text-accent shrink-0" />
               <div>
-                <span className="block text-[10px] text-gray-500 uppercase">ETA</span>
-                <span className="font-semibold text-white">{progressData.eta || 'Calculating...'}</span>
+                <span className="block text-[10px] text-muted uppercase tracking-wider">ETA</span>
+                <span className="font-semibold text-heading font-mono-num">
+                  {progressData.eta || 'Calculating...'}
+                </span>
               </div>
             </div>
 
-            <div className="p-2.5 rounded-xl bg-white/5 border border-white/5 flex items-center gap-2 col-span-2 sm:col-span-1">
-              <Clock className="w-4 h-4 text-emerald-400" />
+            <div className="studio-card p-3 flex items-center gap-2.5 col-span-2 sm:col-span-1">
+              <Clock className="w-4 h-4 text-emerald-500 shrink-0" />
               <div>
-                <span className="block text-[10px] text-gray-500 uppercase">Status</span>
-                <span className="font-semibold text-emerald-400 capitalize">{progressData.status}</span>
+                <span className="block text-[10px] text-muted uppercase tracking-wider">State</span>
+                <span className="font-semibold text-emerald-500 capitalize">
+                  {progressData.status}
+                </span>
               </div>
             </div>
           </div>
 
           {progressData.status === 'completed' && (
-            <div className="mt-4 p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 flex flex-col sm:flex-row items-center justify-between gap-3 text-sm">
-              <div className="flex items-center gap-2">
-                <CheckCircle className="w-5 h-5 shrink-0" />
-                <span className="font-medium">File successfully saved to server library!</span>
+            <div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex flex-col sm:flex-row items-center justify-between gap-3 text-sm">
+              <div className="flex items-center gap-2.5 text-emerald-500">
+                <CheckCircle2 className="w-5 h-5 shrink-0" />
+                <span className="font-semibold">
+                  Saved ({formatBytes(progressData.total_bytes)}) — ready for export
+                </span>
               </div>
               {progressData.filename && (
                 <a
                   href={`${API_BASE}/api/files/download/${encodeURIComponent(progressData.filename)}`}
                   target="_blank"
                   rel="noreferrer"
-                  className="btn-primary py-2 px-4 text-xs flex items-center gap-2"
+                  className="btn-primary py-2 px-4 text-xs"
                 >
-                  <Download className="w-3.5 h-3.5" /> Save File to Device
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Save to Device</span>
                 </a>
               )}
             </div>
           )}
-        </div>
+        </section>
       )}
     </div>
   );

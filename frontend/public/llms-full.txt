@@ -1,0 +1,47 @@
+# MediaVault Studio — Complete Reference & Online User Guide
+
+## Overview
+MediaVault Studio is a React + Vite web frontend connected to a FastAPI + yt-dlp + FFmpeg backend. It extracts video, audio, playlists, and direct media URLs without ads, popups, or trackers, displaying live Server-Sent Events (SSE) progress, throughput, ETA, and pre-download file size estimates.
+
+## Online User Input Guide (What to Enter)
+
+### 1. Single Media Tab
+- **Input Field**: One full HTTP/HTTPS media link, such as:
+  - `https://www.youtube.com/watch?v=VIDEO_ID`
+  - `https://youtu.be/VIDEO_ID`
+  - `https://www.youtube.com/shorts/SHORT_ID`
+  - Supported 1,000+ sites (Vimeo, TikTok, X/Twitter, SoundCloud, etc.) or direct file URLs ending in `.mp4`, `.mp3`, `.webm`, `.wav`, `.pdf`.
+- **Action Flow**: Click **Fetch Stream** -> verify title, thumbnail, duration, and estimated MB size -> choose **Video (MP4)** (`Best Quality`, `4K (2160p)`, `1440p`, `1080p`, `720p`, `480p`, `360p`) or **Audio** (`320 kbps MP3`, `256 kbps MP3`, `128 kbps MP3`, `M4A (AAC)`, `WAV (Lossless)`) -> click **Start Download** -> click **Save to Device**.
+
+### 2. Playlist Tab
+- **Input Field**: A playlist URL containing a `list=` query parameter, e.g. `https://www.youtube.com/playlist?list=PLAYLIST_ID`.
+- **Action Flow**: Click **Extract Playlist** -> filter tracks by keyword if needed -> select/deselect tracks -> choose global **Video** or **Audio** preset -> click **Download (N)** -> click **Download All as ZIP** when finished.
+
+### 3. Bulk Links Tab
+- **Input Field**: Multi-line text box where each line is a separate full `https://` URL. Empty lines are ignored automatically.
+- **Action Flow**: Choose format & quality -> click **Download All (N Links)** -> inspect per-link status or save individually / bundle completed files as ZIP.
+
+### 4. Library Tab
+- Displays files currently stored in the active backend server's `downloads/` directory.
+- Supports live search, All/Videos/Audio filters, inline HTML5 audio/video playback, multi-select ZIP export, individual Save, and two-step Delete.
+
+### 5. Studio Settings & Cookie Auth Modal
+- **Normal online visitors**: Do not need to enter any credentials or API keys when the top-right status pill reads `Auth: cookies.txt`.
+- **Backend API Endpoint**: Defaults to `http://localhost:8008` in local dev and `https://mediavault-4tn1.onrender.com` in production (`VITE_API_BASE_URL` or runtime override in Settings).
+- **YouTube Cookie Source**: Cloud deployments use server-side `backend/cookies.txt` (`None (use cookies.txt)`). Local backend installations can also read cookies directly from Chrome, Edge, Firefox, Brave, Opera, or Chromium.
+
+## Online Troubleshooting Notes
+- **Waking Engine... Status**: If hosted on Render's free tier, idle instances spin down after inactivity and wake within ~45-60 seconds on the first request.
+- **Temporary Cloud Storage**: Downloaded files reside on the backend server temporarily until downloaded to your device or cleared when a free-tier container restarts.
+
+## Backend API Endpoints
+- `GET /api/health` — Returns API status and active cookie browser mode.
+- `GET /api/settings` — Returns cookie configuration and whether `cookies.txt` exists on the backend.
+- `POST /api/info` — Body: `{"url": "..."}`. Returns video metadata + per-quality size estimates, or flat playlist track entries.
+- `POST /api/download` — Body: `{"url": "...", "mode": "single|playlist|bulk", "format_type": "video|audio", "quality": "..."}`. Queues background job and returns `job_id`.
+- `GET /api/progress/{job_id}` — SSE stream emitting JSON `update` events (`status`, `stage`, `progress`, `downloaded_bytes`, `total_bytes`, `speed`, `eta`, `filename`).
+- `GET /api/jobs/{job_id}` — Polling fallback returning current job state JSON.
+- `GET /api/files` — Lists saved files in server storage.
+- `GET /api/files/download/{filename}` — Streams/downloads a saved file.
+- `POST /api/files/download-zip` — Body: `{"filenames": [...]}`. Streams a dynamically built ZIP archive.
+- `DELETE /api/files/{filename}` — Deletes a file from server storage.

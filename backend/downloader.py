@@ -1,10 +1,10 @@
 import os
-import sys
+import time
 import math
 import logging
 import requests
 import yt_dlp
-from typing import Dict, Any, List
+from typing import Dict, Any, List, Tuple
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -24,10 +24,16 @@ os.makedirs(DOWNLOADS_DIR, exist_ok=True)
 # Options: None (use cookies.txt if exists), 'chrome', 'firefox', 'edge', 'brave', 'opera', 'chromium', 'vivaldi'
 COOKIE_BROWSER = None
 
+# In-memory TTL cache for metadata extraction so repeated lookups are instant
+_INFO_CACHE: Dict[Tuple[str, str], Tuple[float, Dict[str, Any]]] = {}
+_INFO_CACHE_TTL = 300.0  # 5 minutes
+_INFO_CACHE_MAX = 64
+
 
 def set_cookie_browser(browser: str):
     global COOKIE_BROWSER
     COOKIE_BROWSER = browser
+    _INFO_CACHE.clear()
     logger.info(f"Cookie browser source set to: {browser}")
 
 
@@ -36,7 +42,7 @@ def get_cookie_browser():
 
 
 def format_bytes(size: float) -> str:
-    if size <= 0:
+    if not size or size <= 0:
         return "0 B"
     size_name = ("B", "KB", "MB", "GB", "TB")
     i = int(math.floor(math.log(size, 1024)))
@@ -56,13 +62,11 @@ def get_yt_dlp_options(quiet=True) -> dict:
         'geo_bypass': True,
     }
 
-    # Priority 1: Use browser cookies if configured
     global COOKIE_BROWSER
     if COOKIE_BROWSER:
         opts['cookiesfrombrowser'] = (COOKIE_BROWSER,)
         logger.info(f"Using cookies from browser: {COOKIE_BROWSER}")
     else:
-        # Priority 2: Try several cookie file names (user may not rename the file)
         backend_dir = os.path.dirname(__file__)
         candidate_files = [
             os.path.join(backend_dir, "cookies.txt"),
@@ -83,6 +87,32 @@ def get_yt_dlp_options(quiet=True) -> dict:
             logger.warning("No cookies configured. YouTube downloads may fail bot detection.")
 
     return opts
+
+
+def _estimate_format_bytes(fmt: Dict[str, Any], duration: float) -> int:
+    size = fmt.get('filesize') or fmt.get('filesize_approx')
+    if size and size > 0:
+        return int(size)
+    tbr = fmt.get('tbr') or 0
+    if tbr > 0 and duration and duration > 0:
+        return int((tbr * 1000 / 8) * duration)
+    return 0
+
+
+def _height_to_label(h: int) -> str:
+    if h >= 2160:
+        return "4K (2160p)"
+    if h >= 1440:
+        return "1440p"
+    if h >= 1080:
+        return "1080p"
+    if h >= 720:
+        return "720p"
+    if h >= 480:
+        return "480p"
+    if h >= 360:
+        return "360p"
+    return f"{h}p"
 
 
 def embed_id3_metadata(filepath: str, title: str, artist: str, thumbnail_url: str = None):
@@ -108,7 +138,7 @@ def embed_id3_metadata(filepath: str, title: str, artist: str, thumbnail_url: st
 
         if thumbnail_url:
             try:
-                img_res = requests.get(thumbnail_url, timeout=10)
+                img_res = requests.get(thumbnail_url, timeout=8)
                 if img_res.status_code == 200:
                     image = Image.open(io.BytesIO(img_res.content)).convert("RGB")
                     output_bytes = io.BytesIO()
@@ -132,18 +162,38 @@ def embed_id3_metadata(filepath: str, title: str, artist: str, thumbnail_url: st
 
 
 def fetch_media_info(url: str) -> Dict[str, Any]:
-    """Fetch video or playlist metadata without downloading."""
+    """Fetch video or playlist metadata without downloading, with fast YouTube skip & TTL caching."""
+    clean_url = url.strip()
+    cache_key = (clean_url, COOKIE_BROWSER or 'file')
+    now = time.monotonic()
+
+    cached = _INFO_CACHE.get(cache_key)
+    if cached and (now - cached[0]) < _INFO_CACHE_TTL:
+        logger.info(f"Info cache hit for {clean_url}")
+        return cached[1]
+
     opts = get_yt_dlp_options(quiet=True)
     opts['extract_flat'] = True  # Fast flat extraction for instant playlist indexing
     opts['skip_download'] = True
+    opts['socket_timeout'] = 12
+
+    lower_url = clean_url.lower()
+    if 'youtube.com' in lower_url or 'youtu.be' in lower_url:
+        # Skipping HLS/DASH manifests & translated subs cuts single-video fetch time nearly in half
+        opts['extractor_args'] = {'youtube': {'skip': ['hls', 'dash', 'translated_subs']}}
 
     try:
         with yt_dlp.YoutubeDL(opts) as ytdl:
-            info = ytdl.extract_info(url, download=False)
+            info = ytdl.extract_info(clean_url, download=False)
             if not info:
                 raise ValueError("Unable to extract info from URL")
 
-            is_playlist = info.get('_type') == 'playlist' or 'entries' in info or 'playlist' in url.lower() or 'list=' in url.lower()
+            is_playlist = (
+                info.get('_type') == 'playlist'
+                or 'entries' in info
+                or 'playlist' in lower_url
+                or 'list=' in lower_url
+            )
 
             if is_playlist:
                 entries = []
@@ -152,9 +202,13 @@ def fetch_media_info(url: str) -> Dict[str, Any]:
                     if not entry:
                         continue
                     v_id = entry.get('id') or entry.get('url')
-                    title = entry.get('title') or f"Video #{idx+1}"
-                    v_url = entry.get('webpage_url') or entry.get('url') or (f"https://www.youtube.com/watch?v={v_id}" if v_id else url)
-                    
+                    title = entry.get('title') or f"Video #{idx + 1}"
+                    v_url = (
+                        entry.get('webpage_url')
+                        or entry.get('url')
+                        or (f"https://www.youtube.com/watch?v={v_id}" if v_id else clean_url)
+                    )
+
                     thumb = entry.get('thumbnail')
                     if not thumb and entry.get('thumbnails'):
                         thumb = entry.get('thumbnails')[0].get('url')
@@ -171,7 +225,7 @@ def fetch_media_info(url: str) -> Dict[str, Any]:
                         "thumbnail": thumb
                     })
 
-                return {
+                result = {
                     "type": "playlist",
                     "title": info.get('title', 'YouTube Playlist'),
                     "uploader": info.get('uploader') or info.get('channel') or "Unknown Channel",
@@ -181,39 +235,84 @@ def fetch_media_info(url: str) -> Dict[str, Any]:
                 }
             else:
                 formats = info.get('formats', [])
-                video_qualities = set()
+                duration = info.get('duration') or 0
+
+                # Find best audio stream size to estimate merged MP4 sizes accurately
+                best_audio_bytes = 0
+                for f in formats:
+                    if f.get('vcodec') == 'none' and f.get('acodec') not in (None, 'none'):
+                        est = _estimate_format_bytes(f, duration)
+                        if est > best_audio_bytes:
+                            best_audio_bytes = est
+
+                # Collect available video quality tiers + estimated size per tier
+                video_tier_formats: Dict[str, List[Dict[str, Any]]] = {}
                 for f in formats:
                     h = f.get('height')
-                    if h and isinstance(h, int):
-                        if h >= 2160: video_qualities.add("4K (2160p)")
-                        elif h >= 1440: video_qualities.add("1440p")
-                        elif h >= 1080: video_qualities.add("1080p")
-                        elif h >= 720: video_qualities.add("720p")
-                        elif h >= 480: video_qualities.add("480p")
-                        elif h >= 360: video_qualities.add("360p")
+                    if h and isinstance(h, int) and h >= 360 and f.get('vcodec') not in (None, 'none'):
+                        label = _height_to_label(h)
+                        video_tier_formats.setdefault(label, []).append(f)
 
-                sorted_qualities = sorted(list(video_qualities), key=lambda x: int(''.join(filter(str.isdigit, x)) or 0), reverse=True)
+                sorted_qualities = sorted(
+                    video_tier_formats.keys(),
+                    key=lambda x: int(''.join(filter(str.isdigit, x)) or 0),
+                    reverse=True
+                )
+
+                video_quality_sizes: Dict[str, int] = {}
+                for label in sorted_qualities:
+                    candidates = video_tier_formats[label]
+                    # Prefer mp4 containers (matches download format selector priority)
+                    mp4_candidates = [c for c in candidates if c.get('ext') == 'mp4']
+                    pool = mp4_candidates if mp4_candidates else candidates
+                    best_fmt = max(pool, key=lambda c: _estimate_format_bytes(c, duration))
+                    v_bytes = _estimate_format_bytes(best_fmt, duration)
+                    if v_bytes > 0:
+                        needs_audio = best_fmt.get('acodec') in (None, 'none')
+                        video_quality_sizes[label] = v_bytes + (best_audio_bytes if needs_audio else 0)
+
                 if not sorted_qualities:
                     sorted_qualities = ["Best Quality", "720p", "360p"]
                 else:
+                    top_label = sorted_qualities[0]
                     sorted_qualities.insert(0, "Best Quality")
+                    if top_label in video_quality_sizes:
+                        video_quality_sizes["Best Quality"] = video_quality_sizes[top_label]
+
+                audio_qualities = ["320 kbps (High)", "256 kbps (Medium)", "128 kbps (Standard)"]
+                audio_quality_sizes: Dict[str, int] = {}
+                if duration > 0:
+                    audio_quality_sizes["320 kbps (High)"] = int((320 * 1000 / 8) * duration)
+                    audio_quality_sizes["256 kbps (Medium)"] = int((256 * 1000 / 8) * duration)
+                    audio_quality_sizes["128 kbps (Standard)"] = int((128 * 1000 / 8) * duration)
+                    audio_quality_sizes["M4A (AAC High)"] = best_audio_bytes or int((160 * 1000 / 8) * duration)
+                    audio_quality_sizes["WAV (Lossless)"] = int(176400 * duration)
 
                 thumbnails = info.get('thumbnails', [])
                 thumbnail = info.get('thumbnail')
                 if not thumbnail and thumbnails:
                     thumbnail = thumbnails[-1].get('url')
 
-                return {
+                result = {
                     "type": "single",
                     "title": info.get('title', 'Video'),
                     "uploader": info.get('uploader') or info.get('channel') or "Unknown Uploader",
-                    "duration": info.get('duration', 0),
+                    "duration": duration,
                     "view_count": info.get('view_count', 0),
                     "thumbnail": thumbnail,
                     "video_qualities": sorted_qualities,
-                    "audio_qualities": ["320 kbps (High)", "256 kbps (Medium)", "128 kbps (Standard)"],
-                    "url": info.get('webpage_url', url)
+                    "audio_qualities": audio_qualities,
+                    "video_quality_sizes": video_quality_sizes,
+                    "audio_quality_sizes": audio_quality_sizes,
+                    "url": info.get('webpage_url', clean_url)
                 }
+
+            if len(_INFO_CACHE) >= _INFO_CACHE_MAX:
+                oldest_key = min(_INFO_CACHE.keys(), key=lambda k: _INFO_CACHE[k][0])
+                _INFO_CACHE.pop(oldest_key, None)
+            _INFO_CACHE[cache_key] = (now, result)
+            return result
+
     except yt_dlp.utils.DownloadError as e:
         err_str = str(e)
         if 'Could not copy' in err_str and 'cookie' in err_str.lower():
@@ -226,101 +325,213 @@ def fetch_media_info(url: str) -> Dict[str, Any]:
         if 'Sign in' in err_str or 'bot' in err_str.lower() or 'cookies' in err_str.lower():
             raise ValueError(
                 "YouTube requires authentication. "
-                "Go to ⚙️ Settings → select your browser to use its cookies. "
-                "Or export a cookies.txt file using the 'Get cookies.txt LOCALLY' Chrome extension."
+                "Go to Settings and select your browser or configure cookies.txt."
             )
         raise
 
 
 def download_media_job(job_id: str, url: str, format_type: str, quality: str, job_manager) -> str:
-    """Download single media item with real-time status callbacks and robust ID3 tagging."""
+    """Download single media item with accurate monotonic multi-stream & FFmpeg telemetry."""
     output_template = os.path.join(DOWNLOADS_DIR, "%(title)s [%(id)s].%(ext)s")
 
-    def progress_hook(d):
-        if d['status'] == 'downloading':
-            total = d.get('total_bytes') or d.get('total_bytes_estimate') or 0
-            downloaded = d.get('downloaded_bytes') or 0
-            speed = d.get('speed') or 0
-            eta = d.get('eta') or 0
+    stream_state: Dict[str, Any] = {
+        "seen_files": [],
+        "finished_files": set(),
+        "completed_bytes": 0,
+        "expected_total": 0,
+        "last_percent": 1.0,
+    }
 
-            percent = round((downloaded / total * 100), 1) if total > 0 else 0.0
+    def progress_hook(d):
+        status = d.get('status')
+        fname = d.get('filename') or d.get('tmpfilename') or '_default'
+
+        if status == 'downloading':
+            if fname not in stream_state["seen_files"]:
+                stream_state["seen_files"].append(fname)
+
+            info_dict = d.get('info_dict') or {}
+            if stream_state["expected_total"] == 0 and info_dict.get('requested_formats'):
+                est_sum = sum(
+                    (f.get('filesize') or f.get('filesize_approx') or 0)
+                    for f in info_dict['requested_formats']
+                )
+                if est_sum > 0:
+                    stream_state["expected_total"] = est_sum
+
+            vcodec = info_dict.get('vcodec')
+            acodec = info_dict.get('acodec')
+            if format_type == 'audio':
+                stage = "Downloading source audio"
+            elif vcodec not in (None, 'none') and acodec in (None, 'none'):
+                stage = "Downloading video stream (1/2)"
+            elif acodec not in (None, 'none') and vcodec in (None, 'none'):
+                stage = "Downloading audio stream (2/2)"
+            else:
+                stage = "Downloading media stream"
+
+            current_total = d.get('total_bytes') or d.get('total_bytes_estimate') or 0
+            current_dl = d.get('downloaded_bytes') or 0
+
+            downloaded_all = stream_state["completed_bytes"] + current_dl
+            total_all = max(
+                stream_state["expected_total"],
+                stream_state["completed_bytes"] + current_total,
+            )
+
+            max_dl_pct = 75.0 if format_type == 'audio' else 93.0
+            if total_all > 0:
+                scaled = round((downloaded_all / total_all) * max_dl_pct, 1)
+                percent = max(stream_state["last_percent"], min(max_dl_pct, scaled))
+            else:
+                percent = stream_state["last_percent"]
+
+            stream_state["last_percent"] = percent
+
+            speed = d.get('speed') or 0
+            eta = d.get('eta')
+            eta_str = f"{int(eta)}s" if isinstance(eta, (int, float)) and eta >= 0 else "Calculating..."
 
             job_manager.update_job(job_id, {
                 "status": "downloading",
+                "stage": stage,
+                "title": info_dict.get('title') or "Downloading...",
                 "progress": percent,
-                "downloaded_bytes": downloaded,
-                "total_bytes": total,
+                "downloaded_bytes": downloaded_all,
+                "total_bytes": total_all,
                 "speed": f"{format_bytes(speed)}/s" if speed else "Calculating...",
-                "eta": f"{eta}s" if eta else "Unknown"
+                "eta": eta_str,
             })
-        elif d['status'] == 'finished':
+
+        elif status == 'finished':
+            if fname not in stream_state["finished_files"]:
+                stream_state["finished_files"].add(fname)
+                finished_size = d.get('total_bytes') or d.get('downloaded_bytes') or 0
+                stream_state["completed_bytes"] += finished_size
+
+            next_pct = max(stream_state["last_percent"], 75.0 if format_type == 'audio' else 94.0)
+            stream_state["last_percent"] = next_pct
+
             job_manager.update_job(job_id, {
                 "status": "processing",
-                "progress": 99.0,
-                "eta": "Finalizing..."
-            })
-        elif d['status'] == 'error':
+                "stage": "Stream downloaded — preparing FFmpeg...",
+                "progress": next_pct,
+                "downloaded_bytes": stream_state["completed_bytes"],
+                "total_bytes": max(stream_state["expected_total"], stream_state["completed_bytes"]),
+                "speed": "FFmpeg",
+                "eta": "Finalizing...",
+            }, force=True)
+
+        elif status == 'error':
             logger.error(f"yt-dlp progress hook error for job {job_id}: {d.get('error', 'Unknown error')}")
+
+    def postprocessor_hook(d):
+        if d.get('status') == 'started':
+            pp = d.get('postprocessor', '')
+            if 'ExtractAudio' in pp:
+                stage = "Encoding audio with FFmpeg..."
+                pct = max(stream_state["last_percent"], 82.0)
+            elif 'Merger' in pp or 'Remux' in pp:
+                stage = "Merging video & audio (FFmpeg)..."
+                pct = max(stream_state["last_percent"], 96.0)
+            else:
+                stage = "Processing file metadata..."
+                pct = max(stream_state["last_percent"], 97.0)
+            stream_state["last_percent"] = pct
+            job_manager.update_job(job_id, {
+                "status": "processing",
+                "stage": stage,
+                "progress": pct,
+                "speed": "FFmpeg",
+                "eta": "A few seconds",
+            }, force=True)
 
     base_opts = get_yt_dlp_options(quiet=True)
     ydl_opts = {
         **base_opts,
         'outtmpl': output_template,
         'progress_hooks': [progress_hook],
+        'postprocessor_hooks': [postprocessor_hook],
+        'progress_delta': 0.12,
+        'concurrent_fragment_downloads': 8,
+        'buffersize': 65536,
+        'postprocessor_args': {'ffmpeg': ['-threads', '0']},
         'quiet': True,
         'no_warnings': True,
         'nocheckcertificate': True,
         'overwrites': True,
         'noplaylist': True,
         'windowsfilenames': True,
-        'nopart': True,  # Write directly, avoid .part temp files that cause Windows file-locking errors
+        'nopart': True,  # Avoid .part rename locks on Windows
     }
 
     if format_type == 'audio':
         bitrate = "320"
-        if "256" in quality: bitrate = "256"
-        elif "128" in quality: bitrate = "128"
+        if "256" in quality:
+            bitrate = "256"
+        elif "128" in quality:
+            bitrate = "128"
 
         target_ext = 'mp3'
-        if 'm4a' in quality.lower(): target_ext = 'm4a'
-        elif 'wav' in quality.lower(): target_ext = 'wav'
+        if 'm4a' in quality.lower():
+            target_ext = 'm4a'
+        elif 'wav' in quality.lower():
+            target_ext = 'wav'
+
+        postprocessors = [
+            {
+                'key': 'FFmpegExtractAudio',
+                'preferredcodec': target_ext,
+                'preferredquality': bitrate,
+            }
+        ]
+        # Only run FFmpegMetadata for non-MP3; embed_id3_metadata handles MP3 ID3v2 + cover art in one pass
+        if target_ext != 'mp3':
+            postprocessors.append({
+                'key': 'FFmpegMetadata',
+                'add_metadata': True,
+            })
 
         ydl_opts.update({
             'format': 'bestaudio/best',
-            'postprocessors': [
-                {
-                    'key': 'FFmpegExtractAudio',
-                    'preferredcodec': target_ext,
-                    'preferredquality': bitrate,
-                },
-                {
-                    'key': 'FFmpegMetadata',
-                    'add_metadata': True,
-                }
-            ]
+            'postprocessors': postprocessors,
         })
-    else:  # video
+    else:
         height_limit = None
-        if "2160" in quality or "4K" in quality: height_limit = 2160
-        elif "1440" in quality: height_limit = 1440
-        elif "1080" in quality: height_limit = 1080
-        elif "720" in quality: height_limit = 720
-        elif "480" in quality: height_limit = 480
-        elif "360" in quality: height_limit = 360
+        if "2160" in quality or "4K" in quality:
+            height_limit = 2160
+        elif "1440" in quality:
+            height_limit = 1440
+        elif "1080" in quality:
+            height_limit = 1080
+        elif "720" in quality:
+            height_limit = 720
+        elif "480" in quality:
+            height_limit = 480
+        elif "360" in quality:
+            height_limit = 360
 
         if height_limit:
-            ydl_opts['format'] = f'bestvideo[height<={height_limit}][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<={height_limit}]+bestaudio/best[height<={height_limit}]/best'
+            ydl_opts['format'] = (
+                f'bestvideo[height<={height_limit}][ext=mp4]+bestaudio[ext=m4a]/'
+                f'bestvideo[height<={height_limit}]+bestaudio/'
+                f'best[height<={height_limit}]/best'
+            )
         else:
             ydl_opts['format'] = 'bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best'
 
         ydl_opts['merge_output_format'] = 'mp4'
 
-    job_manager.update_job(job_id, {"status": "downloading", "progress": 1.0})
+    job_manager.update_job(job_id, {
+        "status": "downloading",
+        "stage": "Negotiating media streams...",
+        "progress": 1.0,
+    }, force=True)
 
     try:
         with yt_dlp.YoutubeDL(ydl_opts) as ytdl:
             info = ytdl.extract_info(url, download=True)
-            
+
             if info is None:
                 raise ValueError("yt-dlp returned no info — download may have been blocked or URL is invalid.")
 
@@ -328,38 +539,53 @@ def download_media_job(job_id: str, url: str, format_type: str, quality: str, jo
 
             if format_type == 'audio':
                 ext = 'mp3'
-                if 'm4a' in quality.lower(): ext = 'm4a'
-                elif 'wav' in quality.lower(): ext = 'wav'
+                if 'm4a' in quality.lower():
+                    ext = 'm4a'
+                elif 'wav' in quality.lower():
+                    ext = 'wav'
                 filename = os.path.splitext(filename)[0] + f".{ext}"
 
-                # Ensure ID3 metadata tags & high-res thumbnail cover art are embedded via Pillow + Mutagen
-                title = info.get('title')
-                artist = info.get('uploader') or info.get('channel')
-                thumbnails = info.get('thumbnails', [])
-                thumb = info.get('thumbnail') or (thumbnails[-1].get('url') if thumbnails else None)
-                embed_id3_metadata(filename, title, artist, thumb)
+                if ext == 'mp3':
+                    job_manager.update_job(job_id, {
+                        "status": "processing",
+                        "stage": "Embedding ID3 tags & cover art...",
+                        "progress": max(stream_state["last_percent"], 96.0),
+                        "speed": "ID3 Tagging",
+                        "eta": "Almost done",
+                    }, force=True)
+
+                    title = info.get('title')
+                    artist = info.get('uploader') or info.get('channel')
+                    thumbnails = info.get('thumbnails', [])
+                    thumb = info.get('thumbnail') or (thumbnails[-1].get('url') if thumbnails else None)
+                    embed_id3_metadata(filename, title, artist, thumb)
 
             elif format_type == 'video':
                 base_name = os.path.splitext(filename)[0]
                 if os.path.exists(base_name + '.mp4'):
                     filename = base_name + '.mp4'
                 elif not os.path.exists(filename):
-                    # Search for the file in downloads dir with same base name
                     for f in os.listdir(DOWNLOADS_DIR):
                         if f.startswith(os.path.basename(base_name)[:30]):
                             filename = os.path.join(DOWNLOADS_DIR, f)
                             break
 
             basename = os.path.basename(filename)
+            final_size = os.path.getsize(filename) if os.path.exists(filename) else stream_state["completed_bytes"]
 
             job_manager.update_job(job_id, {
                 "status": "completed",
+                "stage": "Completed",
                 "progress": 100.0,
+                "downloaded_bytes": final_size,
+                "total_bytes": final_size,
+                "speed": "Done",
+                "eta": "0s",
                 "title": info.get('title', basename),
                 "thumbnail": info.get('thumbnail'),
                 "filename": basename,
-                "filepath": filename
-            })
+                "filepath": filename,
+            }, force=True)
             logger.info(f"Job {job_id} completed: {filename}")
             return filename
 
@@ -367,12 +593,10 @@ def download_media_job(job_id: str, url: str, format_type: str, quality: str, jo
         err_str = str(e)
         logger.error(f"yt-dlp DownloadError for job {job_id}: {err_str}")
 
-        # Provide helpful error messages for common issues
         if 'Sign in' in err_str or 'bot' in err_str.lower() or 'cookies' in err_str.lower():
             friendly_error = (
                 "YouTube bot detection triggered. "
-                "Go to Settings (⚙️) and select your browser (Chrome/Edge/Firefox) to use your existing YouTube login cookies. "
-                "Make sure you are logged into YouTube in that browser."
+                "Go to Settings and select your browser or configure cookies.txt."
             )
         elif 'Private video' in err_str:
             friendly_error = "This is a private video. You must be logged in and have access to it."
@@ -385,13 +609,13 @@ def download_media_job(job_id: str, url: str, format_type: str, quality: str, jo
 
         job_manager.update_job(job_id, {
             "status": "error",
-            "error": friendly_error
-        })
+            "stage": "Error",
+            "error": friendly_error,
+        }, force=True)
         raise ValueError(friendly_error)
 
     except Exception as err:
         logger.error(f"Download job {job_id} failed: {err}")
-        # Try direct file download as fallback
         if url.startswith('http://') or url.startswith('https://'):
             try:
                 return download_direct_file(job_id, url, job_manager)
@@ -400,8 +624,9 @@ def download_media_job(job_id: str, url: str, format_type: str, quality: str, jo
 
         job_manager.update_job(job_id, {
             "status": "error",
-            "error": str(err)[:300]
-        })
+            "stage": "Error",
+            "error": str(err)[:300],
+        }, force=True)
         raise err
 
 
@@ -418,36 +643,53 @@ def download_direct_file(job_id: str, url: str, job_manager) -> str:
 
     if not os.path.splitext(filename)[1]:
         ct = response.headers.get('content-type', '')
-        if 'video' in ct: filename += '.mp4'
-        elif 'audio' in ct: filename += '.mp3'
-        elif 'pdf' in ct: filename += '.pdf'
-        else: filename += '.bin'
+        if 'video' in ct:
+            filename += '.mp4'
+        elif 'audio' in ct:
+            filename += '.mp3'
+        elif 'pdf' in ct:
+            filename += '.pdf'
+        else:
+            filename += '.bin'
 
     filepath = os.path.join(DOWNLOADS_DIR, filename)
     total_size = int(response.headers.get('content-length', 0))
 
     downloaded = 0
+    started = time.monotonic()
 
     with open(filepath, 'wb') as f:
         for chunk in response.iter_content(chunk_size=65536):
             if chunk:
                 f.write(chunk)
                 downloaded += len(chunk)
+                elapsed = max(0.05, time.monotonic() - started)
+                speed_bps = downloaded / elapsed
                 if total_size > 0:
                     percent = round((downloaded / total_size * 100), 1)
+                    eta_sec = int(max(0, (total_size - downloaded) / max(1, speed_bps)))
                     job_manager.update_job(job_id, {
                         "status": "downloading",
+                        "stage": "Downloading direct file",
                         "progress": percent,
                         "downloaded_bytes": downloaded,
-                        "total_bytes": total_size
+                        "total_bytes": total_size,
+                        "speed": f"{format_bytes(speed_bps)}/s",
+                        "eta": f"{eta_sec}s",
                     })
 
     basename = os.path.basename(filepath)
+    final_size = os.path.getsize(filepath) if os.path.exists(filepath) else downloaded
     job_manager.update_job(job_id, {
         "status": "completed",
+        "stage": "Completed",
         "progress": 100.0,
+        "downloaded_bytes": final_size,
+        "total_bytes": final_size,
+        "speed": "Done",
+        "eta": "0s",
         "title": basename,
         "filename": basename,
-        "filepath": filepath
-    })
+        "filepath": filepath,
+    }, force=True)
     return filepath

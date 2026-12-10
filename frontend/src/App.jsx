@@ -1,55 +1,178 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import Header from './components/Header';
 import SingleDownloader from './components/SingleDownloader';
 import PlaylistExtractor from './components/PlaylistExtractor';
 import BulkDownloader from './components/BulkDownloader';
 import FileLibrary from './components/FileLibrary';
 import CookieSettings from './components/CookieSettings';
+import UserGuide from './components/UserGuide';
 
-import { Video, ListVideo, Layers, FolderDown, ShieldCheck, Zap, Globe, Settings } from 'lucide-react';
+import {
+  Video,
+  ListVideo,
+  Layers,
+  FolderDown,
+  ShieldCheck,
+  Zap,
+  Globe,
+  Settings,
+  AlertTriangle,
+  Cloud,
+  CheckCircle2,
+  BookOpen,
+} from 'lucide-react';
+import {
+  getApiBase,
+  isRemoteBackend,
+  STORAGE_THEME_KEY,
+} from './lib/api';
 
-// Auto-detect backend: use env var for production, fallback to localhost:8008 for dev
-const API_BASE = import.meta.env.VITE_API_BASE_URL || `${window.location.protocol}//${window.location.hostname}:8008`;
+const VALID_THEMES = ['noir', 'navy', 'sage', 'neon'];
 
 export default function App() {
   const [activeTab, setActiveTab] = useState('single');
   const [libraryRefreshTrigger, setLibraryRefreshTrigger] = useState(0);
-  const [theme, setTheme] = useState('noir'); // noir, navy, sage, neon
+  const [libraryCount, setLibraryCount] = useState(null);
+
+  const [theme, setTheme] = useState(() => {
+    const saved = typeof window !== 'undefined' ? window.localStorage.getItem(STORAGE_THEME_KEY) : null;
+    return saved && VALID_THEMES.includes(saved) ? saved : 'noir';
+  });
+
+  const [apiBase, setApiBase] = useState(() => getApiBase());
   const [showSettings, setShowSettings] = useState(false);
+
+  const [engineStatus, setEngineStatus] = useState('connecting'); // connecting | online | offline
+  const [engineLatency, setEngineLatency] = useState(null);
   const [cookieBrowser, setCookieBrowser] = useState(null);
+  const [cookiesFileExists, setCookiesFileExists] = useState(true); // optimistic until checked
+  const [bannerDismissed, setBannerDismissed] = useState(false);
+
+  const [handoffUrl, setHandoffUrl] = useState({ target: null, url: '', nonce: 0 });
+
+  const isRemote = isRemoteBackend(apiBase);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
+    try {
+      window.localStorage.setItem(STORAGE_THEME_KEY, theme);
+    } catch {
+      // ignore storage errors
+    }
   }, [theme]);
 
-  // Load current cookie setting on mount
+  const runHealthCheck = useCallback(async (signal) => {
+    const startedAt = performance.now();
+    const timeoutMs = isRemoteBackend(apiBase) ? 65000 : 8000;
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+
+    const onParentAbort = () => controller.abort();
+    if (signal) {
+      if (signal.aborted) {
+        clearTimeout(timeoutId);
+        return;
+      }
+      signal.addEventListener('abort', onParentAbort, { once: true });
+    }
+
+    try {
+      const healthRes = await fetch(`${apiBase}/api/health`, { signal: controller.signal });
+      clearTimeout(timeoutId);
+
+      if (!healthRes.ok) {
+        throw new Error(`HTTP ${healthRes.status}`);
+      }
+
+      const latency = Math.max(1, Math.round(performance.now() - startedAt));
+      setEngineLatency(latency);
+      setEngineStatus('online');
+
+      const [settingsRes, filesRes] = await Promise.allSettled([
+        fetch(`${apiBase}/api/settings`, { signal: controller.signal }),
+        fetch(`${apiBase}/api/files`, { signal: controller.signal }),
+      ]);
+
+      if (settingsRes.status === 'fulfilled' && settingsRes.value.ok) {
+        const sData = await settingsRes.value.json();
+        setCookieBrowser(sData.cookie_browser || null);
+        setCookiesFileExists(Boolean(sData.cookies_file_exists));
+      }
+
+      if (filesRes.status === 'fulfilled' && filesRes.value.ok) {
+        const fData = await filesRes.value.json();
+        if (fData.success && Array.isArray(fData.files)) {
+          setLibraryCount(fData.files.length);
+        }
+      }
+    } catch (err) {
+      clearTimeout(timeoutId);
+      if (err?.name === 'AbortError' && signal?.aborted) return;
+      setEngineStatus('offline');
+      setEngineLatency(null);
+    } finally {
+      if (signal) {
+        signal.removeEventListener('abort', onParentAbort);
+      }
+    }
+  }, [apiBase]);
+
+  const retryBackendStatus = useCallback(() => {
+    setEngineStatus('connecting');
+    runHealthCheck();
+  }, [runHealthCheck]);
+
   useEffect(() => {
-    fetch(`${API_BASE}/api/settings`)
-      .then(r => r.json())
-      .then(data => setCookieBrowser(data.cookie_browser || null))
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      runHealthCheck(controller.signal);
+    }, 0);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [runHealthCheck]);
+
+  const handleDownloadSuccess = useCallback(() => {
+    setLibraryRefreshTrigger((prev) => prev + 1);
+    fetch(`${apiBase}/api/files`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data?.success && Array.isArray(data.files)) {
+          setLibraryCount(data.files.length);
+        }
+      })
       .catch(() => {});
+  }, [apiBase]);
+
+  const handleOpenInTab = useCallback((targetTab, url) => {
+    setHandoffUrl({ target: targetTab, url, nonce: Date.now() });
+    setActiveTab(targetTab);
   }, []);
 
-  const handleDownloadSuccess = () => {
-    setLibraryRefreshTrigger((prev) => prev + 1);
-  };
+  const hasAuthConfigured = Boolean(cookieBrowser) || cookiesFileExists;
 
   return (
-    <div className="min-h-screen flex flex-col justify-between pb-12 transition-colors duration-300">
+    <div className="min-h-screen flex flex-col justify-between pb-10">
       <div>
-        {/* Header with Theme Switcher */}
-        <Header currentTheme={theme} onThemeChange={setTheme} />
+        <Header
+          currentTheme={theme}
+          onThemeChange={setTheme}
+          engineStatus={engineStatus}
+          engineLatency={engineLatency}
+          isRemote={isRemote}
+          onRetryHealth={retryBackendStatus}
+        />
 
-        {/* Main Application Container */}
-        <main className="w-full max-w-6xl mx-auto px-4 space-y-6">
-          {/* Top Navigation Tabs + Settings Button */}
-          <div className="glass-panel p-2 flex flex-wrap gap-2 justify-between items-center">
-            <div className="flex flex-wrap gap-2">
+        <main className="w-full max-w-6xl mx-auto px-4 space-y-5">
+          {/* Primary Workspace Navigation Bar */}
+          <div className="studio-panel p-2 flex flex-wrap gap-2 justify-between items-center">
+            <nav className="flex flex-wrap gap-1.5" aria-label="Workspace modes">
               <button
                 type="button"
                 id="tab-single"
                 onClick={() => setActiveTab('single')}
-                className={`nav-tab ${activeTab === 'single' ? 'active' : ''}`}
+                className={`nav-pill ${activeTab === 'single' ? 'active' : ''}`}
               >
                 <Video className="w-4 h-4" />
                 <span>Single Media</span>
@@ -59,7 +182,7 @@ export default function App() {
                 type="button"
                 id="tab-playlist"
                 onClick={() => setActiveTab('playlist')}
-                className={`nav-tab ${activeTab === 'playlist' ? 'active' : ''}`}
+                className={`nav-pill ${activeTab === 'playlist' ? 'active' : ''}`}
               >
                 <ListVideo className="w-4 h-4" />
                 <span>Playlist</span>
@@ -69,7 +192,7 @@ export default function App() {
                 type="button"
                 id="tab-bulk"
                 onClick={() => setActiveTab('bulk')}
-                className={`nav-tab ${activeTab === 'bulk' ? 'active' : ''}`}
+                className={`nav-pill ${activeTab === 'bulk' ? 'active' : ''}`}
               >
                 <Layers className="w-4 h-4" />
                 <span>Bulk Links</span>
@@ -79,103 +202,207 @@ export default function App() {
                 type="button"
                 id="tab-library"
                 onClick={() => setActiveTab('library')}
-                className={`nav-tab ${activeTab === 'library' ? 'active' : ''}`}
+                className={`nav-pill ${activeTab === 'library' ? 'active' : ''}`}
               >
                 <FolderDown className="w-4 h-4" />
                 <span>Library</span>
+                {libraryCount !== null && libraryCount > 0 && (
+                  <span
+                    className={`text-[11px] font-mono-num px-1.5 py-0.5 rounded-md ${
+                      activeTab === 'library'
+                        ? 'bg-black/20 text-current'
+                        : 'bg-accent-soft text-accent'
+                    }`}
+                  >
+                    {libraryCount}
+                  </span>
+                )}
+              </button>
+            </nav>
+
+            {/* Guide + Studio & Cookie Auth Settings Triggers */}
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const el = document.getElementById('online-guide');
+                  if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                }}
+                title="Jump to Online User Guide & FAQ"
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold border border-subtle bg-subtle text-muted hover:text-heading hover:border-strong transition-all cursor-pointer"
+              >
+                <BookOpen className="w-3.5 h-3.5 shrink-0" />
+                <span>Guide</span>
+              </button>
+
+              <button
+                type="button"
+                id="open-settings-btn"
+                onClick={() => setShowSettings(true)}
+                title="Backend connection & YouTube cookie authentication"
+                className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold border transition-all cursor-pointer ${
+                  hasAuthConfigured
+                    ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-500 hover:bg-emerald-500/15'
+                    : 'bg-amber-500/10 border-amber-500/30 text-amber-400 hover:bg-amber-500/15'
+                }`}
+              >
+                {hasAuthConfigured ? (
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                ) : (
+                  <Settings className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span>
+                  {cookieBrowser
+                    ? `Auth: ${cookieBrowser}`
+                    : cookiesFileExists
+                      ? 'Auth: cookies.txt'
+                      : 'Configure Auth'}
+                </span>
               </button>
             </div>
-
-            {/* Settings Button */}
-            <button
-              type="button"
-              id="open-settings-btn"
-              onClick={() => setShowSettings(true)}
-              title="Cookie Settings (required for YouTube)"
-              className={`nav-tab flex items-center gap-2 ${cookieBrowser ? 'text-emerald-400 border-emerald-500/40 bg-emerald-500/10' : 'text-amber-400 border-amber-500/40 bg-amber-500/10'}`}
-            >
-              <Settings className="w-4 h-4" />
-              <span className="hidden sm:inline">{cookieBrowser ? `🍪 ${cookieBrowser}` : '⚙️ Setup Cookies'}</span>
-              <span className="sm:hidden">⚙️</span>
-            </button>
           </div>
 
-          {/* Cookie Warning Banner (if no cookies configured) */}
-          {!cookieBrowser && (
-            <div
-              className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-between gap-3 text-sm cursor-pointer hover:bg-amber-500/15 transition-colors"
-              onClick={() => setShowSettings(true)}
-            >
-              <div className="flex items-center gap-2 text-amber-300">
-                <span className="text-base">⚠️</span>
-                <span><strong>YouTube downloads may fail</strong> — Click here to configure browser cookies so yt-dlp can authenticate with YouTube.</span>
+          {/* Cold-start Banner while Remote Cloud Engine Wakes */}
+          {engineStatus === 'connecting' && isRemote && (
+            <div className="studio-card px-4 py-3 flex items-center justify-between gap-3 text-xs sm:text-sm animate-fadeIn">
+              <div className="flex items-center gap-2.5 text-body">
+                <Cloud className="w-4 h-4 text-accent shrink-0 animate-pulse" />
+                <span>
+                  <strong className="text-heading">Waking cloud backend</strong> — Render free instances spin down when idle and usually respond within 40–60 seconds.
+                </span>
               </div>
-              <button type="button" className="text-xs font-bold text-amber-400 border border-amber-500/40 px-3 py-1 rounded-lg hover:bg-amber-500/20 shrink-0 whitespace-nowrap">
-                Fix Now →
-              </button>
             </div>
           )}
 
-          {/* Active Tab Content View */}
-          <div className="transition-all duration-300">
+          {/* Contextual Warning Only When Online & No Cookies Found */}
+          {engineStatus === 'online' && !hasAuthConfigured && !bannerDismissed && (
+            <div className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-between gap-3 text-xs sm:text-sm animate-fadeIn">
+              <div
+                className="flex items-center gap-2.5 text-amber-400 cursor-pointer flex-1"
+                onClick={() => setShowSettings(true)}
+              >
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>
+                  <strong>No YouTube cookies detected</strong> — YouTube extractions may hit bot checks until you configure browser cookies or <code className="font-mono-num">cookies.txt</code>.
+                </span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setShowSettings(true)}
+                  className="text-xs font-semibold text-amber-300 border border-amber-500/35 px-3 py-1.5 rounded-lg hover:bg-amber-500/20 transition-colors cursor-pointer"
+                >
+                  Configure
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBannerDismissed(true)}
+                  className="text-xs text-muted hover:text-heading px-2 py-1 cursor-pointer"
+                  aria-label="Dismiss cookie warning"
+                >
+                  Dismiss
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Active Workspace View */}
+          <div>
             {activeTab === 'single' && (
-              <SingleDownloader API_BASE={API_BASE} onDownloadSuccess={handleDownloadSuccess} />
+              <SingleDownloader
+                API_BASE={apiBase}
+                onDownloadSuccess={handleDownloadSuccess}
+                onSwitchToPlaylist={(url) => handleOpenInTab('playlist', url)}
+                incomingUrl={handoffUrl.target === 'single' ? handoffUrl : null}
+              />
             )}
             {activeTab === 'playlist' && (
-              <PlaylistExtractor API_BASE={API_BASE} onDownloadSuccess={handleDownloadSuccess} />
+              <PlaylistExtractor
+                API_BASE={apiBase}
+                onDownloadSuccess={handleDownloadSuccess}
+                onSwitchToSingle={(url) => handleOpenInTab('single', url)}
+                incomingUrl={handoffUrl.target === 'playlist' ? handoffUrl : null}
+              />
             )}
             {activeTab === 'bulk' && (
-              <BulkDownloader API_BASE={API_BASE} onDownloadSuccess={handleDownloadSuccess} />
+              <BulkDownloader API_BASE={apiBase} onDownloadSuccess={handleDownloadSuccess} />
             )}
             {activeTab === 'library' && (
-              <FileLibrary key={libraryRefreshTrigger} API_BASE={API_BASE} />
+              <FileLibrary
+                key={libraryRefreshTrigger}
+                API_BASE={apiBase}
+                onLibraryChanged={(count) => setLibraryCount(count)}
+              />
             )}
           </div>
         </main>
       </div>
 
-      {/* Footer & Features highlight */}
-      <footer className="w-full max-w-6xl mx-auto px-4 mt-16 pt-8 border-t border-white/10 text-center text-xs text-gray-400">
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-6 mb-8 text-left">
-          <div className="glass-panel p-4 flex items-start gap-3">
-            <Zap className="w-5 h-5 text-indigo-400 shrink-0 mt-0.5" />
-            <div>
-              <h4 className="text-sm font-semibold text-gray-200">High Speed Extraction</h4>
-              <p className="text-xs text-gray-400 mt-0.5">Direct multi-threaded download stream powered by yt-dlp & ffmpeg.</p>
+      {/* Online User Guide & FAQ */}
+      <UserGuide />
+
+      {/* Compact Studio Capability Footer */}
+      <footer className="w-full max-w-6xl mx-auto px-4 mt-8">
+        <div className="studio-panel p-5 sm:p-6">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-5 pb-5 border-b border-subtle">
+            <div className="flex items-start gap-3">
+              <div className="p-2 rounded-xl bg-accent-soft text-accent border shrink-0">
+                <Zap className="w-4 h-4" />
+              </div>
+              <div>
+                <h4 className="text-sm font-semibold text-heading">FFmpeg Stream Merging</h4>
+                <p className="text-xs text-muted mt-0.5 leading-relaxed">
+                  High-bitrate 4K MP4 merging and 320 kbps MP3 conversion with embedded ID3 cover art.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-start gap-3">
+              <div className="p-2 rounded-xl bg-accent-soft text-accent border shrink-0">
+                <Globe className="w-4 h-4" />
+              </div>
+              <div>
+                <h4 className="text-sm font-semibold text-heading">1,000+ Supported Sources</h4>
+                <p className="text-xs text-muted mt-0.5 leading-relaxed">
+                  Works across YouTube, Vimeo, X/Twitter, TikTok, SoundCloud, and direct media URLs.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-start gap-3">
+              <div className="p-2 rounded-xl bg-accent-soft text-accent border shrink-0">
+                <ShieldCheck className="w-4 h-4" />
+              </div>
+              <div>
+                <h4 className="text-sm font-semibold text-heading">Private Ad-Free Workspace</h4>
+                <p className="text-xs text-muted mt-0.5 leading-relaxed">
+                  Zero trackers or popups, with real-time SSE telemetry and one-click ZIP archiving.
+                </p>
+              </div>
             </div>
           </div>
 
-          <div className="glass-panel p-4 flex items-start gap-3">
-            <Globe className="w-5 h-5 text-cyan-400 shrink-0 mt-0.5" />
-            <div>
-              <h4 className="text-sm font-semibold text-gray-200">1000+ Sites & Links</h4>
-              <p className="text-xs text-gray-400 mt-0.5">Supports YouTube, Vimeo, Twitter/X, SoundCloud, TikTok & direct media files.</p>
-            </div>
-          </div>
-
-          <div className="glass-panel p-4 flex items-start gap-3">
-            <ShieldCheck className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
-            <div>
-              <h4 className="text-sm font-semibold text-gray-200">Zero Ads & Open Source</h4>
-              <p className="text-xs text-gray-400 mt-0.5">Clean local processing without popups, trackers, or rate limits.</p>
-            </div>
+          <div className="pt-4 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-muted">
+            <span>MediaVault Studio • FastAPI + yt-dlp + React</span>
+            <span className="font-mono-num truncate max-w-full">
+              Endpoint: {apiBase}
+            </span>
           </div>
         </div>
-
-        <p>© 2026 MediaVault Universal Downloader • Powered by FastAPI & React</p>
       </footer>
 
-      {/* Cookie Settings Modal */}
+      {/* Settings & Cookie Auth Modal */}
       {showSettings && (
         <CookieSettings
-          API_BASE={API_BASE}
+          key={apiBase}
+          API_BASE={apiBase}
+          onApiBaseChange={(nextBase) => {
+            setApiBase(nextBase);
+            setEngineStatus('connecting');
+          }}
           onClose={() => {
             setShowSettings(false);
-            // Refresh cookie status
-            fetch(`${API_BASE}/api/settings`)
-              .then(r => r.json())
-              .then(data => setCookieBrowser(data.cookie_browser || null))
-              .catch(() => {});
+            runHealthCheck();
           }}
         />
       )}

@@ -1,45 +1,92 @@
-import React, { useState, useEffect } from 'react';
-import { FolderDown, Video, Music, Download, Trash2, Play, Pause, RefreshCw, HardDrive, FileText } from 'lucide-react';
+import React, { useState, useEffect, useCallback } from 'react';
+import {
+  FolderDown,
+  Video,
+  Music,
+  Download,
+  Trash2,
+  Play,
+  RefreshCw,
+  HardDrive,
+  FileText,
+  CheckSquare,
+  Square,
+  Search,
+  AlertCircle,
+  X,
+} from 'lucide-react';
+import { downloadZipArchive } from '../lib/api';
 
-export default function FileLibrary({ API_BASE }) {
+export default function FileLibrary({ API_BASE, onLibraryChanged }) {
   const [files, setFiles] = useState([]);
   const [loading, setLoading] = useState(false);
-  const [filter, setFilter] = useState('all'); // all, video, audio
+  const [filter, setFilter] = useState('all');
   const [search, setSearch] = useState('');
-  const [activeMedia, setActiveMedia] = useState(null); // Currently playing file
+  const [activeMedia, setActiveMedia] = useState(null);
+  const [selectedNames, setSelectedNames] = useState([]);
+  const [confirmDeleteName, setConfirmDeleteName] = useState(null);
+  const [zipLoading, setZipLoading] = useState(false);
+  const [error, setError] = useState(null);
 
-  const fetchFiles = async () => {
+  const fetchFiles = useCallback(async () => {
     setLoading(true);
+    setError(null);
     try {
       const res = await fetch(`${API_BASE}/api/files`);
       const data = await res.json();
-      if (data.success) {
+      if (data.success && Array.isArray(data.files)) {
         setFiles(data.files);
+        if (onLibraryChanged) onLibraryChanged(data.files.length);
       }
-    } catch (err) {
-      console.error('Error fetching downloads list:', err);
+    } catch {
+      setError('Could not load saved files from backend.');
     } finally {
       setLoading(false);
     }
-  };
+  }, [API_BASE, onLibraryChanged]);
 
   useEffect(() => {
-    fetchFiles();
-  }, [API_BASE]);
+    let active = true;
+    const loadInitial = async () => {
+      setLoading(true);
+      try {
+        const res = await fetch(`${API_BASE}/api/files`);
+        const data = await res.json();
+        if (active && data.success && Array.isArray(data.files)) {
+          setFiles(data.files);
+          if (onLibraryChanged) onLibraryChanged(data.files.length);
+        }
+      } catch {
+        if (active) setError('Could not reach backend file library.');
+      } finally {
+        if (active) setLoading(false);
+      }
+    };
+    loadInitial();
+    return () => {
+      active = false;
+    };
+  }, [API_BASE, onLibraryChanged]);
 
   const handleDelete = async (filename) => {
-    if (!confirm(`Are you sure you want to delete "${filename}"?`)) return;
+    setError(null);
     try {
       const res = await fetch(`${API_BASE}/api/files/${encodeURIComponent(filename)}`, {
         method: 'DELETE',
       });
       const data = await res.json();
       if (data.success) {
-        setFiles(files.filter((f) => f.name !== filename));
+        const nextFiles = files.filter((f) => f.name !== filename);
+        setFiles(nextFiles);
+        setSelectedNames((prev) => prev.filter((name) => name !== filename));
         if (activeMedia?.name === filename) setActiveMedia(null);
+        setConfirmDeleteName(null);
+        if (onLibraryChanged) onLibraryChanged(nextFiles.length);
+      } else {
+        setError('Could not delete the requested file.');
       }
-    } catch (err) {
-      alert('Could not delete file');
+    } catch {
+      setError('Could not reach backend to delete file.');
     }
   };
 
@@ -52,89 +99,191 @@ export default function FileLibrary({ API_BASE }) {
     return matchesFilter && matchesSearch;
   });
 
-  const formatDate = (ts) => {
-    const d = new Date(ts * 1000);
-    return d.toLocaleDateString() + ' ' + d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const toggleSelectFile = (name) => {
+    setSelectedNames((prev) =>
+      prev.includes(name) ? prev.filter((item) => item !== name) : [...prev, name]
+    );
   };
 
+  const toggleSelectAllFiltered = () => {
+    const visibleNames = filteredFiles.map((f) => f.name);
+    const allSelected =
+      visibleNames.length > 0 && visibleNames.every((name) => selectedNames.includes(name));
+    if (allSelected) {
+      setSelectedNames((prev) => prev.filter((name) => !visibleNames.includes(name)));
+    } else {
+      setSelectedNames((prev) => Array.from(new Set([...prev, ...visibleNames])));
+    }
+  };
+
+  const handleDownloadSelectedZip = async () => {
+    if (selectedNames.length === 0) return;
+    setZipLoading(true);
+    setError(null);
+    try {
+      await downloadZipArchive(API_BASE, selectedNames, 'MediaVault_Library');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setZipLoading(false);
+    }
+  };
+
+  const formatDate = (ts) => {
+    const d = new Date(ts * 1000);
+    return (
+      d.toLocaleDateString() +
+      ' ' +
+      d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    );
+  };
+
+  const totalMb = files.reduce((acc, f) => acc + (f.size_mb || 0), 0).toFixed(1);
+
   return (
-    <div className="w-full space-y-6">
-      <div className="glass-panel p-6">
+    <div className="w-full space-y-5">
+      <section className="studio-panel p-5 sm:p-8">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
-          <div>
-            <h2 className="text-xl font-bold flex items-center gap-2 text-white">
-              <FolderDown className="w-5 h-5 text-emerald-400" /> Saved Downloads Library
-            </h2>
-            <p className="text-sm text-gray-400 mt-1">
-              Browse, preview, download, or manage media files saved on your server.
-            </p>
+          <div className="flex items-center gap-3">
+            <div className="p-2.5 rounded-xl bg-accent-soft text-accent border shrink-0">
+              <FolderDown className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="text-lg sm:text-xl font-bold text-heading tracking-tight">
+                Saved Media Library
+              </h2>
+              <p className="text-xs text-muted font-mono-num mt-0.5">
+                {files.length} file{files.length === 1 ? '' : 's'} stored • {totalMb} MB total
+              </p>
+            </div>
           </div>
 
-          <button
-            type="button"
-            onClick={fetchFiles}
-            disabled={loading}
-            className="btn-secondary py-2 px-4 text-xs self-start sm:self-auto"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} /> Refresh List
-          </button>
-        </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {selectedNames.length > 0 && (
+              <button
+                type="button"
+                disabled={zipLoading}
+                onClick={handleDownloadSelectedZip}
+                className="btn-primary py-2 px-4 text-xs"
+              >
+                {zipLoading ? (
+                  <>
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    <span>Bundling...</span>
+                  </>
+                ) : (
+                  <>
+                    <FolderDown className="w-3.5 h-3.5" />
+                    <span>Download ZIP ({selectedNames.length})</span>
+                  </>
+                )}
+              </button>
+            )}
 
-        {/* Filters & Search */}
-        <div className="flex flex-col sm:flex-row gap-3 mb-6">
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search saved files..."
-            className="input-glass py-2 text-sm flex-1"
-          />
-
-          <div className="flex rounded-xl bg-white/5 border border-white/10 p-1 self-start sm:self-auto">
             <button
               type="button"
-              onClick={() => setFilter('all')}
-              className={`py-1.5 px-3 rounded-lg text-xs font-semibold ${
-                filter === 'all' ? 'bg-indigo-600 text-white' : 'text-gray-400 hover:text-white'
-              }`}
+              onClick={fetchFiles}
+              disabled={loading}
+              className="btn-secondary py-2 px-4 text-xs"
             >
-              All ({files.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setFilter('video')}
-              className={`py-1.5 px-3 rounded-lg text-xs font-semibold ${
-                filter === 'video' ? 'bg-indigo-600 text-white' : 'text-gray-400 hover:text-white'
-              }`}
-            >
-              Videos ({files.filter((f) => f.is_video).length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setFilter('audio')}
-              className={`py-1.5 px-3 rounded-lg text-xs font-semibold ${
-                filter === 'audio' ? 'bg-indigo-600 text-white' : 'text-gray-400 hover:text-white'
-              }`}
-            >
-              Audio ({files.filter((f) => f.is_audio).length})
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+              <span>Refresh</span>
             </button>
           </div>
         </div>
 
-        {/* Media Preview Player */}
+        {/* Search & Filter Bar */}
+        <div className="flex flex-col md:flex-row gap-3 mb-5">
+          <div className="relative flex-1">
+            <Search className="w-4 h-4 text-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search saved files..."
+              className="input-studio py-2.5 pl-10 text-sm"
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex rounded-xl bg-[var(--input-bg)] border border-subtle p-1">
+              <button
+                type="button"
+                onClick={() => setFilter('all')}
+                className={`py-1.5 px-3 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+                  filter === 'all' ? 'bg-accent-soft text-heading' : 'text-muted hover:text-heading'
+                }`}
+              >
+                All ({files.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setFilter('video')}
+                className={`py-1.5 px-3 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+                  filter === 'video' ? 'bg-accent-soft text-heading' : 'text-muted hover:text-heading'
+                }`}
+              >
+                Videos ({files.filter((f) => f.is_video).length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setFilter('audio')}
+                className={`py-1.5 px-3 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+                  filter === 'audio' ? 'bg-accent-soft text-heading' : 'text-muted hover:text-heading'
+                }`}
+              >
+                Audio ({files.filter((f) => f.is_audio).length})
+              </button>
+            </div>
+
+            {filteredFiles.length > 0 && (
+              <button
+                type="button"
+                onClick={toggleSelectAllFiltered}
+                className="btn-secondary py-2 px-3 text-xs"
+              >
+                {filteredFiles.every((f) => selectedNames.includes(f.name)) ? (
+                  <>
+                    <CheckSquare className="w-3.5 h-3.5 text-accent" />
+                    <span>Clear</span>
+                  </>
+                ) : (
+                  <>
+                    <Square className="w-3.5 h-3.5 text-muted" />
+                    <span>Select All</span>
+                  </>
+                )}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {error && (
+          <div className="mb-5 p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-400 flex items-center gap-2.5 text-xs sm:text-sm">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{error}</span>
+          </div>
+        )}
+
+        {/* Inline Media Preview Player */}
         {activeMedia && (
-          <div className="mb-6 p-4 rounded-2xl bg-black/60 border border-indigo-500/40 space-y-3">
-            <div className="flex items-center justify-between">
-              <h4 className="text-sm font-semibold text-white truncate flex items-center gap-2">
-                {activeMedia.is_video ? <Video className="w-4 h-4 text-indigo-400" /> : <Music className="w-4 h-4 text-pink-400" />}
-                Playing: {activeMedia.name}
+          <div className="mb-6 studio-card p-4 border-strong space-y-3 animate-fadeIn">
+            <div className="flex items-center justify-between gap-3">
+              <h4 className="text-sm font-semibold text-heading truncate flex items-center gap-2">
+                {activeMedia.is_video ? (
+                  <Video className="w-4 h-4 text-accent shrink-0" />
+                ) : (
+                  <Music className="w-4 h-4 text-accent shrink-0" />
+                )}
+                <span className="truncate">{activeMedia.name}</span>
               </h4>
               <button
                 type="button"
                 onClick={() => setActiveMedia(null)}
-                className="text-xs px-2 py-1 rounded bg-gray-800 text-gray-400 hover:text-white"
+                className="btn-secondary py-1 px-2.5 text-xs shrink-0"
               >
-                Close Player
+                <X className="w-3.5 h-3.5" />
+                <span>Close</span>
               </button>
             </div>
 
@@ -143,84 +292,132 @@ export default function FileLibrary({ API_BASE }) {
                 src={`${API_BASE}/api/files/download/${encodeURIComponent(activeMedia.name)}`}
                 controls
                 autoPlay
-                className="w-full max-h-[400px] rounded-xl bg-black border border-white/10"
+                className="w-full max-h-[420px] rounded-xl bg-black border border-subtle"
               />
             ) : (
               <audio
                 src={`${API_BASE}/api/files/download/${encodeURIComponent(activeMedia.name)}`}
                 controls
                 autoPlay
-                className="w-full mt-2"
+                className="w-full mt-1"
               />
             )}
           </div>
         )}
 
-        {/* Files Grid / List */}
+        {/* File Rows */}
         {filteredFiles.length === 0 ? (
-          <div className="py-12 text-center text-gray-500 space-y-2">
-            <HardDrive className="w-12 h-12 mx-auto text-gray-600" />
-            <p className="text-sm font-medium">No saved files found in your library.</p>
-            <p className="text-xs text-gray-600">Downloads will appear here automatically when completed.</p>
+          <div className="py-14 text-center space-y-2.5 studio-card">
+            <HardDrive className="w-10 h-10 mx-auto text-muted opacity-70" />
+            <p className="text-sm font-semibold text-heading">No media files found</p>
+            <p className="text-xs text-muted">
+              Completed extractions from Single, Playlist, or Bulk queues appear here automatically.
+            </p>
           </div>
         ) : (
-          <div className="space-y-3 max-h-[550px] overflow-y-auto pr-1">
-            {filteredFiles.map((file) => (
-              <div
-                key={file.name}
-                className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-xl glass-card border border-white/5 hover:border-white/10 transition-all"
-              >
-                <div className="flex items-center gap-3.5 min-w-0">
-                  <div className={`p-3 rounded-xl shrink-0 ${
-                    file.is_video ? 'bg-indigo-500/20 text-indigo-400' : file.is_audio ? 'bg-pink-500/20 text-pink-400' : 'bg-cyan-500/20 text-cyan-400'
-                  }`}>
-                    {file.is_video ? <Video className="w-5 h-5" /> : file.is_audio ? <Music className="w-5 h-5" /> : <FileText className="w-5 h-5" />}
-                  </div>
-
-                  <div className="min-w-0">
-                    <h4 className="text-sm font-semibold text-white truncate">{file.name}</h4>
-                    <div className="flex items-center gap-3 text-xs text-gray-400 mt-0.5">
-                      <span className="font-semibold text-indigo-300">{file.size_mb} MB</span>
-                      <span>•</span>
-                      <span>{formatDate(file.created_at)}</span>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2 self-end sm:self-auto shrink-0">
-                  {(file.is_video || file.is_audio) && (
+          <div className="space-y-2.5 max-h-[540px] overflow-y-auto pr-1">
+            {filteredFiles.map((file) => {
+              const isSelected = selectedNames.includes(file.name);
+              const isConfirmingDelete = confirmDeleteName === file.name;
+              return (
+                <div
+                  key={file.name}
+                  className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3.5 p-3.5 rounded-xl border transition-all ${
+                    isSelected
+                      ? 'bg-accent-soft border-strong'
+                      : 'bg-subtle border-subtle hover:border-strong'
+                  }`}
+                >
+                  <div className="flex items-center gap-3 min-w-0">
                     <button
                       type="button"
-                      onClick={() => setActiveMedia(file)}
-                      className="btn-secondary py-1.5 px-3 text-xs flex items-center gap-1.5"
+                      onClick={() => toggleSelectFile(file.name)}
+                      className="text-muted hover:text-heading shrink-0 cursor-pointer"
+                      aria-label={`Select ${file.name}`}
                     >
-                      <Play className="w-3.5 h-3.5 text-emerald-400 fill-emerald-400" /> Play
+                      {isSelected ? (
+                        <CheckSquare className="w-4 h-4 text-accent" />
+                      ) : (
+                        <Square className="w-4 h-4" />
+                      )}
                     </button>
-                  )}
 
-                  <a
-                    href={`${API_BASE}/api/files/download/${encodeURIComponent(file.name)}`}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="btn-primary py-1.5 px-3 text-xs flex items-center gap-1.5"
-                  >
-                    <Download className="w-3.5 h-3.5" /> Save
-                  </a>
+                    <div className="p-2.5 rounded-xl bg-accent-soft text-accent border shrink-0">
+                      {file.is_video ? (
+                        <Video className="w-4 h-4" />
+                      ) : file.is_audio ? (
+                        <Music className="w-4 h-4" />
+                      ) : (
+                        <FileText className="w-4 h-4" />
+                      )}
+                    </div>
 
-                  <button
-                    type="button"
-                    onClick={() => handleDelete(file.name)}
-                    className="p-2 rounded-xl bg-red-500/10 text-red-400 hover:bg-red-500/20 border border-red-500/20 transition-all"
-                    title="Delete file"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                    <div className="min-w-0">
+                      <h4 className="text-sm font-semibold text-heading truncate">{file.name}</h4>
+                      <div className="flex items-center gap-2.5 text-xs text-muted font-mono-num mt-0.5">
+                        <span className="font-semibold text-accent">{file.size_mb} MB</span>
+                        <span>•</span>
+                        <span>{formatDate(file.created_at)}</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2 self-end sm:self-auto shrink-0">
+                    {(file.is_video || file.is_audio) && (
+                      <button
+                        type="button"
+                        onClick={() => setActiveMedia(file)}
+                        className="btn-secondary py-1.5 px-3 text-xs"
+                      >
+                        <Play className="w-3.5 h-3.5 text-emerald-500 fill-emerald-500" />
+                        <span>Play</span>
+                      </button>
+                    )}
+
+                    <a
+                      href={`${API_BASE}/api/files/download/${encodeURIComponent(file.name)}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="btn-primary py-1.5 px-3 text-xs"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Save</span>
+                    </a>
+
+                    {isConfirmingDelete ? (
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleDelete(file.name)}
+                          className="px-2.5 py-1.5 rounded-lg bg-rose-500 text-white text-xs font-semibold cursor-pointer"
+                        >
+                          Confirm
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteName(null)}
+                          className="btn-secondary py-1.5 px-2 text-xs"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteName(file.name)}
+                        className="p-2 rounded-xl bg-rose-500/10 text-rose-400 hover:bg-rose-500/20 border border-rose-500/25 transition-colors cursor-pointer"
+                        title="Delete file"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
-      </div>
+      </section>
     </div>
   );
 }
