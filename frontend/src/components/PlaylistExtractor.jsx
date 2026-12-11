@@ -7,7 +7,6 @@ import {
   Video,
   Music,
   RefreshCw,
-  AlertCircle,
   Clock,
   CheckCircle2,
   Zap,
@@ -18,10 +17,20 @@ import {
   ArrowRight,
   X,
 } from 'lucide-react';
-import { formatDuration, formatBytes, downloadZipArchive } from '../lib/api';
+import {
+  formatDuration,
+  formatBytes,
+  downloadZipArchive,
+  getSessionCookies,
+} from '../lib/api';
+import ErrorRecoveryCard from './ErrorRecoveryCard';
 
 export default function PlaylistExtractor({
   API_BASE,
+  isCloud = false,
+  cloudBrowserMismatch = false,
+  onResetCloudAuth,
+  onOpenSettings,
   onDownloadSuccess,
   onSwitchToSingle,
   incomingUrl,
@@ -71,10 +80,14 @@ export default function PlaylistExtractor({
     setTrackFilter('');
 
     try {
+      const sessionCookies = getSessionCookies();
       const res = await fetch(`${API_BASE}/api/info`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: clean }),
+        body: JSON.stringify({
+          url: clean,
+          ...(sessionCookies ? { cookies_txt: sessionCookies } : {}),
+        }),
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
@@ -150,6 +163,7 @@ export default function PlaylistExtractor({
 
   const executeDownloadJobSync = async (itemUrl, onProgressUpdate) => {
     try {
+      const sessionCookies = getSessionCookies();
       const res = await fetch(`${API_BASE}/api/download`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -158,6 +172,7 @@ export default function PlaylistExtractor({
           mode: 'playlist',
           format_type: formatType,
           quality,
+          ...(sessionCookies ? { cookies_txt: sessionCookies } : {}),
         }),
       });
       const data = await res.json();
@@ -396,16 +411,16 @@ export default function PlaylistExtractor({
           Requires a public/unlisted playlist URL containing <span className="font-mono-num text-body">?list=...</span> (you can filter &amp; pick tracks after indexing).
         </p>
 
-        {error && (
-          <div className="mt-4 p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-400 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-sm animate-fadeIn">
-            <div className="flex items-start gap-3">
-              <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" />
-              <div>
-                <strong className="font-semibold block text-heading">Playlist Extraction Error</strong>
-                <span className="text-xs sm:text-sm">{error}</span>
-              </div>
-            </div>
-            {singleVideoDetectedUrl && onSwitchToSingle && (
+        <ErrorRecoveryCard
+          error={error}
+          title="Playlist Extraction Error"
+          isCloud={isCloud}
+          cloudBrowserMismatch={cloudBrowserMismatch}
+          onResetCloudAuth={onResetCloudAuth}
+          onRetry={() => fetchPlaylistForUrl(url)}
+          onOpenSettings={onOpenSettings}
+          extraAction={
+            singleVideoDetectedUrl && onSwitchToSingle ? (
               <button
                 type="button"
                 onClick={() => onSwitchToSingle(singleVideoDetectedUrl)}
@@ -414,9 +429,9 @@ export default function PlaylistExtractor({
                 <span>Open in Single Media</span>
                 <ArrowRight className="w-3.5 h-3.5" />
               </button>
-            )}
-          </div>
-        )}
+            ) : null
+          }
+        />
       </section>
 
       {/* Playlist Overview & Selection Checklist */}

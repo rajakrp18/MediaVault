@@ -5,15 +5,22 @@ import {
   Video,
   Music,
   RefreshCw,
-  AlertCircle,
   CheckCircle2,
   ClipboardPaste,
   FolderDown,
   X,
 } from 'lucide-react';
-import { formatBytes, downloadZipArchive } from '../lib/api';
+import { formatBytes, downloadZipArchive, getSessionCookies } from '../lib/api';
+import ErrorRecoveryCard from './ErrorRecoveryCard';
 
-export default function BulkDownloader({ API_BASE, onDownloadSuccess }) {
+export default function BulkDownloader({
+  API_BASE,
+  isCloud = false,
+  cloudBrowserMismatch = false,
+  onResetCloudAuth,
+  onOpenSettings,
+  onDownloadSuccess,
+}) {
   const [text, setText] = useState('');
   const [formatType, setFormatType] = useState('video');
   const [quality, setQuality] = useState('Best Quality');
@@ -51,6 +58,7 @@ export default function BulkDownloader({ API_BASE, onDownloadSuccess }) {
 
   const executeDownloadJobSync = async (itemUrl, onUpdate) => {
     try {
+      const sessionCookies = getSessionCookies();
       const res = await fetch(`${API_BASE}/api/download`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -59,6 +67,7 @@ export default function BulkDownloader({ API_BASE, onDownloadSuccess }) {
           mode: 'bulk',
           format_type: formatType,
           quality,
+          ...(sessionCookies ? { cookies_txt: sessionCookies } : {}),
         }),
       });
       const data = await res.json();
@@ -337,12 +346,14 @@ export default function BulkDownloader({ API_BASE, onDownloadSuccess }) {
           </div>
         </div>
 
-        {error && (
-          <div className="mt-4 p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-400 flex items-start gap-3 text-sm">
-            <AlertCircle className="w-5 h-5 shrink-0" />
-            <div>{error}</div>
-          </div>
-        )}
+        <ErrorRecoveryCard
+          error={error}
+          title="Bulk Queue Error"
+          isCloud={isCloud}
+          cloudBrowserMismatch={cloudBrowserMismatch}
+          onResetCloudAuth={onResetCloudAuth}
+          onOpenSettings={onOpenSettings}
+        />
       </section>
 
       {/* Per-Link Live Queue Inspector */}

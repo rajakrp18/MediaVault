@@ -5,7 +5,6 @@ import {
   Video,
   Music,
   Sparkles,
-  AlertCircle,
   Clock,
   Eye,
   CheckCircle2,
@@ -18,12 +17,22 @@ import {
   X,
   HardDrive,
 } from 'lucide-react';
-import { formatDuration, formatBytes, formatCompactNumber } from '../lib/api';
+import {
+  formatDuration,
+  formatBytes,
+  formatCompactNumber,
+  getSessionCookies,
+} from '../lib/api';
+import ErrorRecoveryCard from './ErrorRecoveryCard';
 
 const EXTRA_AUDIO_PRESETS = ['M4A (AAC High)', 'WAV (Lossless)'];
 
 export default function SingleDownloader({
   API_BASE,
+  isCloud = false,
+  cloudBrowserMismatch = false,
+  onResetCloudAuth,
+  onOpenSettings,
   onDownloadSuccess,
   onSwitchToPlaylist,
   incomingUrl,
@@ -57,10 +66,14 @@ export default function SingleDownloader({
     setDownloading(false);
 
     try {
+      const sessionCookies = getSessionCookies();
       const res = await fetch(`${API_BASE}/api/info`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: clean }),
+        body: JSON.stringify({
+          url: clean,
+          ...(sessionCookies ? { cookies_txt: sessionCookies } : {}),
+        }),
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
@@ -127,6 +140,7 @@ export default function SingleDownloader({
     });
 
     try {
+      const sessionCookies = getSessionCookies();
       const res = await fetch(`${API_BASE}/api/download`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -135,6 +149,7 @@ export default function SingleDownloader({
           mode: 'single',
           format_type: formatType,
           quality,
+          ...(sessionCookies ? { cookies_txt: sessionCookies } : {}),
         }),
       });
       const data = await res.json();
@@ -300,15 +315,15 @@ export default function SingleDownloader({
           Enter one full <span className="font-mono-num text-body">https://</span> link (YouTube watch/Shorts, Vimeo, TikTok, X, SoundCloud, or direct <span className="font-mono-num text-body">.mp4/.mp3</span> URL).
         </p>
 
-        {error && (
-          <div className="mt-4 p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-400 flex items-start gap-3 text-sm animate-fadeIn">
-            <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" />
-            <div className="space-y-0.5">
-              <strong className="font-semibold block text-heading">Media Extraction Error</strong>
-              <p className="text-xs sm:text-sm leading-relaxed">{error}</p>
-            </div>
-          </div>
-        )}
+        <ErrorRecoveryCard
+          error={error}
+          title="Media Extraction Error"
+          isCloud={isCloud}
+          cloudBrowserMismatch={cloudBrowserMismatch}
+          onResetCloudAuth={onResetCloudAuth}
+          onRetry={() => fetchInfoForUrl(url)}
+          onOpenSettings={onOpenSettings}
+        />
       </section>
 
       {/* Snappy Skeleton Loader while Fetching Metadata */}

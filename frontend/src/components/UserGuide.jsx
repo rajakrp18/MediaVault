@@ -55,20 +55,20 @@ const INPUT_GUIDE = [
     id: 'settings',
     icon: Settings,
     title: 'Settings & Auth',
-    badge: 'Optional online',
-    whatToEnter: 'Nothing needed for regular visitors when Auth: cookies.txt is green',
+    badge: 'Optional / If blocked',
+    whatToEnter: 'Usually nothing — upload cookies.txt only if YouTube blocks a cloud IP',
     examples: [
-      'Online users: no login, password, or API key required',
-      'Self-hosters: enter your custom Backend URL in Settings',
+      'Green pill ("Auth: Server cookies.txt") -> ready, enter nothing',
+      'If YouTube bot check triggers -> upload cookies.txt in Auth Settings',
     ],
-    steps: 'Only open Settings if switching between Cloud (Render) and Local (:8008) or updating local browser cookies.',
+    steps: 'Install "Get cookies.txt LOCALLY" -> export on youtube.com -> upload in Auth Settings (kept in your browser session only).',
   },
 ];
 
 const FAQS = [
   {
     q: 'Do I need to enter any password, API key, or cookies when using MediaVault online?',
-    a: 'No. When the top bar shows Engine Ready and Auth: cookies.txt, authentication is already handled by the server. Just paste your link and download. You only need Settings if you are connecting to your own local or custom backend.',
+    a: 'You never create an account or enter passwords. Normally the server handles auth via cookies.txt automatically, but if YouTube flags a shared cloud IP for bot verification, the error box gives you a direct button to upload/paste your own session cookies.txt (via "Get cookies.txt LOCALLY") or switch the server back to cookies.txt.',
   },
   {
     q: 'Why does the header show "Waking Engine..." for ~45-60 seconds sometimes?',
@@ -108,7 +108,7 @@ export default function UserGuide() {
 
           <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold">
             <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/25 text-emerald-500">
-              <CheckCircle2 className="w-3.5 h-3.5" /> No Login Required
+              <CheckCircle2 className="w-3.5 h-3.5" /> Zero Account Signup
             </span>
             <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-accent-soft text-accent border">
               <HardDriveDownload className="w-3.5 h-3.5" /> Direct Save &amp; ZIP

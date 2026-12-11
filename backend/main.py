@@ -13,14 +13,21 @@ from pydantic import BaseModel
 from sse_starlette.sse import EventSourceResponse
 
 from job_manager import job_manager
-from downloader import fetch_media_info, download_media_job, DOWNLOADS_DIR, set_cookie_browser, get_cookie_browser
+from downloader import (
+    fetch_media_info,
+    download_media_job,
+    DOWNLOADS_DIR,
+    IS_CLOUD,
+    set_cookie_browser,
+    get_cookie_browser,
+)
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 app = FastAPI(title="MediaVault API", version="1.0.0")
 
-# Enable CORS for Vite frontend (http://localhost:5173, etc.)
+# Enable CORS for Vite frontend (http://localhost:5173, Vercel, etc.)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -32,6 +39,7 @@ app.add_middleware(
 
 class InfoRequest(BaseModel):
     url: str
+    cookies_txt: Optional[str] = None
 
 
 class DownloadRequest(BaseModel):
@@ -39,12 +47,14 @@ class DownloadRequest(BaseModel):
     mode: Optional[str] = "single"   # single, playlist, bulk, direct
     format_type: Optional[str] = "video"  # video, audio
     quality: Optional[str] = "Best Quality"
+    cookies_txt: Optional[str] = None
 
 
 class BulkDownloadRequest(BaseModel):
     urls: List[str]
     format_type: Optional[str] = "video"
     quality: Optional[str] = "Best Quality"
+    cookies_txt: Optional[str] = None
 
 
 class ZipDownloadRequest(BaseModel):
@@ -61,7 +71,8 @@ def health_check():
         "status": "ok",
         "message": "MediaVault API is running",
         "cookie_browser": get_cookie_browser(),
-        "downloads_dir": DOWNLOADS_DIR
+        "is_cloud": IS_CLOUD,
+        "downloads_dir": DOWNLOADS_DIR,
     }
 
 
@@ -76,26 +87,30 @@ def get_settings():
     )
     return {
         "cookie_browser": get_cookie_browser(),
-        "available_browsers": ["chrome", "firefox", "edge", "brave", "opera", "chromium", "vivaldi"],
-        "cookies_file_exists": cookies_file_exists
+        "available_browsers": [] if IS_CLOUD else ["chrome", "firefox", "edge", "brave", "opera", "chromium", "vivaldi"],
+        "cookies_file_exists": cookies_file_exists,
+        "is_cloud": IS_CLOUD,
     }
 
 
 @app.post("/api/settings")
 def update_settings(req: CookieSettingsRequest):
     """Set which browser to pull cookies from for YouTube authentication."""
-    set_cookie_browser(req.browser)
+    try:
+        set_cookie_browser(req.browser)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     return {
         "success": True,
-        "cookie_browser": req.browser,
-        "message": f"Cookie source set to: {req.browser or 'none (use cookies.txt)'}"
+        "cookie_browser": get_cookie_browser(),
+        "message": f"Cookie source set to: {get_cookie_browser() or 'none (use cookies.txt)'}"
     }
 
 
 @app.post("/api/info")
 def get_info(req: InfoRequest):
     try:
-        info = fetch_media_info(req.url)
+        info = fetch_media_info(req.url, cookies_txt=req.cookies_txt)
         return {"success": True, "data": info}
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -119,7 +134,8 @@ def start_download(req: DownloadRequest, background_tasks: BackgroundTasks):
                 url=req.url,
                 format_type=req.format_type,
                 quality=req.quality,
-                job_manager=job_manager
+                job_manager=job_manager,
+                cookies_txt=req.cookies_txt,
             )
         except Exception as err:
             logger.error(f"Background job {job_id} error: {err}")
@@ -152,7 +168,8 @@ def start_bulk_download(req: BulkDownloadRequest, background_tasks: BackgroundTa
                     url=url,
                     format_type=req.format_type,
                     quality=req.quality,
-                    job_manager=job_manager
+                    job_manager=job_manager,
+                    cookies_txt=req.cookies_txt,
                 )
             except Exception as err:
                 logger.error(f"Bulk item {j_id} failed: {err}")

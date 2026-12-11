@@ -1,13 +1,25 @@
 import os
 import time
 import math
+import shutil
+import hashlib
+import tempfile
 import logging
 import requests
 import yt_dlp
-from typing import Dict, Any, List, Tuple
+from typing import Dict, Any, List, Tuple, Optional
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
+
+# Detect headless cloud hosting environments (Render, Railway, Fly, Heroku)
+IS_CLOUD = bool(
+    os.environ.get("RENDER")
+    or os.environ.get("RENDER_SERVICE_ID")
+    or os.environ.get("RAILWAY_ENVIRONMENT")
+    or os.environ.get("FLY_APP_NAME")
+    or os.environ.get("DYNO")
+)
 
 # Try static_ffmpeg for portable ffmpeg binary execution
 try:
@@ -30,15 +42,45 @@ _INFO_CACHE_TTL = 300.0  # 5 minutes
 _INFO_CACHE_MAX = 64
 
 
-def set_cookie_browser(browser: str):
+def set_cookie_browser(browser: Optional[str]):
     global COOKIE_BROWSER
+    if IS_CLOUD and browser:
+        raise ValueError(
+            "Browser cookie extraction is unavailable on cloud servers. "
+            "Use server cookies.txt or provide session cookies."
+        )
     COOKIE_BROWSER = browser
     _INFO_CACHE.clear()
     logger.info(f"Cookie browser source set to: {browser}")
 
 
 def get_cookie_browser():
+    if IS_CLOUD:
+        return None
     return COOKIE_BROWSER
+
+
+def _has_server_cookies_file() -> Optional[str]:
+    backend_dir = os.path.dirname(__file__)
+    candidate_files = [
+        os.path.join(backend_dir, "cookies.txt"),
+        os.path.join(backend_dir, "cookies"),
+        os.path.join(backend_dir, "youtube.com_cookies.txt"),
+        os.path.join(backend_dir, "www.youtube.com_cookies.txt"),
+    ]
+    for cf in candidate_files:
+        if os.path.exists(cf) and os.path.getsize(cf) > 100:
+            return cf
+    return None
+
+
+def _write_temp_cookies_file(cookies_txt: Optional[str]) -> Optional[str]:
+    if not cookies_txt or not cookies_txt.strip():
+        return None
+    fd, path = tempfile.mkstemp(prefix="mv_cookies_", suffix=".txt")
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(cookies_txt.strip() + "\n")
+    return path
 
 
 def format_bytes(size: float) -> str:
@@ -51,7 +93,7 @@ def format_bytes(size: float) -> str:
     return f"{s} {size_name[i]}"
 
 
-def get_yt_dlp_options(quiet=True) -> dict:
+def get_yt_dlp_options(quiet=True, cookie_file_override: Optional[str] = None) -> dict:
     opts = {
         'quiet': quiet,
         'no_warnings': quiet,
@@ -62,24 +104,23 @@ def get_yt_dlp_options(quiet=True) -> dict:
         'geo_bypass': True,
     }
 
+    if shutil.which("node"):
+        opts['js_runtimes'] = {'node': {}}
+
+    # Priority 1: Per-request client-supplied cookies.txt
+    if cookie_file_override and os.path.exists(cookie_file_override):
+        opts['cookiefile'] = cookie_file_override
+        logger.info("Using per-request client session cookies")
+        return opts
+
+    # Priority 2: Local browser cookies (only when NOT running in headless cloud)
     global COOKIE_BROWSER
-    if COOKIE_BROWSER:
+    if COOKIE_BROWSER and not IS_CLOUD:
         opts['cookiesfrombrowser'] = (COOKIE_BROWSER,)
         logger.info(f"Using cookies from browser: {COOKIE_BROWSER}")
     else:
-        backend_dir = os.path.dirname(__file__)
-        candidate_files = [
-            os.path.join(backend_dir, "cookies.txt"),
-            os.path.join(backend_dir, "cookies"),
-            os.path.join(backend_dir, "youtube.com_cookies.txt"),
-            os.path.join(backend_dir, "www.youtube.com_cookies.txt"),
-        ]
-        found_cookies = None
-        for cf in candidate_files:
-            if os.path.exists(cf) and os.path.getsize(cf) > 100:
-                found_cookies = cf
-                break
-
+        # Priority 3: Server-side cookies.txt
+        found_cookies = _has_server_cookies_file()
         if found_cookies:
             opts['cookiefile'] = found_cookies
             logger.info(f"Using cookies from file: {found_cookies}")
@@ -161,10 +202,48 @@ def embed_id3_metadata(filepath: str, title: str, artist: str, thumbnail_url: st
         logger.warning(f"Failed to embed ID3 tags: {tag_err}")
 
 
-def fetch_media_info(url: str) -> Dict[str, Any]:
+def _classify_ytdlp_error(err_str: str) -> str:
+    err_lower = err_str.lower()
+    if 'could not find' in err_lower and 'cookie' in err_lower:
+        return (
+            "Browser cookie database could not be found on the server. "
+            "Browser profiles only work when running the backend locally — switch Auth to cookies.txt in Settings."
+        )
+    if 'could not copy' in err_lower and 'cookie' in err_lower:
+        return (
+            "Cannot read the local browser cookie database while the browser is open. "
+            "Close the browser or export cookies.txt via 'Get cookies.txt LOCALLY' and use cookies.txt in Settings."
+        )
+    if 'this video is unavailable' in err_lower or 'video unavailable' in err_lower:
+        return "YouTube reports this video is unavailable, deleted, or restricted."
+    if 'private video' in err_lower:
+        return "This is a private video. You must provide cookies from an account with access."
+    if 'sign in to confirm' in err_lower or 'not a bot' in err_lower or 'sign in' in err_lower:
+        if IS_CLOUD:
+            return (
+                "YouTube blocked this cloud request (bot protection or expired server cookies.txt). "
+                "Open Auth Settings to upload/paste your own cookies.txt for this session, or run MediaVault locally."
+            )
+        return (
+            "YouTube requires authentication for this request. "
+            "Open Auth Settings to select a browser profile or upload a fresh cookies.txt file."
+        )
+    if 'not available' in err_lower:
+        return "This video is not available in the server region or has been removed."
+    if 'ffmpeg' in err_lower:
+        return "FFmpeg error during audio/video processing. Try another quality or format."
+    return err_str[:300]
+
+
+def fetch_media_info(url: str, cookies_txt: Optional[str] = None) -> Dict[str, Any]:
     """Fetch video or playlist metadata without downloading, with fast YouTube skip & TTL caching."""
     clean_url = url.strip()
-    cache_key = (clean_url, COOKIE_BROWSER or 'file')
+    cookie_sig = (
+        f"req:{hashlib.sha256(cookies_txt.encode('utf-8')).hexdigest()[:12]}"
+        if cookies_txt and cookies_txt.strip()
+        else (get_cookie_browser() or 'file')
+    )
+    cache_key = (clean_url, cookie_sig)
     now = time.monotonic()
 
     cached = _INFO_CACHE.get(cache_key)
@@ -172,7 +251,8 @@ def fetch_media_info(url: str) -> Dict[str, Any]:
         logger.info(f"Info cache hit for {clean_url}")
         return cached[1]
 
-    opts = get_yt_dlp_options(quiet=True)
+    temp_cookie_path = _write_temp_cookies_file(cookies_txt)
+    opts = get_yt_dlp_options(quiet=True, cookie_file_override=temp_cookie_path)
     opts['extract_flat'] = True  # Fast flat extraction for instant playlist indexing
     opts['skip_download'] = True
     opts['socket_timeout'] = 12
@@ -314,23 +394,23 @@ def fetch_media_info(url: str) -> Dict[str, Any]:
             return result
 
     except yt_dlp.utils.DownloadError as e:
-        err_str = str(e)
-        if 'Could not copy' in err_str and 'cookie' in err_str.lower():
-            raise ValueError(
-                "Cannot access the browser's cookie database (it may be locked while the browser is running). "
-                "Solution: Export cookies.txt instead — install 'Get cookies.txt LOCALLY' Chrome extension, "
-                "log into YouTube, click the extension on youtube.com, save as backend/cookies.txt, "
-                "then in Settings select 'None (use cookies.txt)'."
-            )
-        if 'Sign in' in err_str or 'bot' in err_str.lower() or 'cookies' in err_str.lower():
-            raise ValueError(
-                "YouTube requires authentication. "
-                "Go to Settings and select your browser or configure cookies.txt."
-            )
-        raise
+        raise ValueError(_classify_ytdlp_error(str(e)))
+    finally:
+        if temp_cookie_path and os.path.exists(temp_cookie_path):
+            try:
+                os.remove(temp_cookie_path)
+            except Exception:
+                pass
 
 
-def download_media_job(job_id: str, url: str, format_type: str, quality: str, job_manager) -> str:
+def download_media_job(
+    job_id: str,
+    url: str,
+    format_type: str,
+    quality: str,
+    job_manager,
+    cookies_txt: Optional[str] = None,
+) -> str:
     """Download single media item with accurate monotonic multi-stream & FFmpeg telemetry."""
     output_template = os.path.join(DOWNLOADS_DIR, "%(title)s [%(id)s].%(ext)s")
 
@@ -446,7 +526,8 @@ def download_media_job(job_id: str, url: str, format_type: str, quality: str, jo
                 "eta": "A few seconds",
             }, force=True)
 
-    base_opts = get_yt_dlp_options(quiet=True)
+    temp_cookie_path = _write_temp_cookies_file(cookies_txt)
+    base_opts = get_yt_dlp_options(quiet=True, cookie_file_override=temp_cookie_path)
     ydl_opts = {
         **base_opts,
         'outtmpl': output_template,
@@ -592,20 +673,7 @@ def download_media_job(job_id: str, url: str, format_type: str, quality: str, jo
     except yt_dlp.utils.DownloadError as e:
         err_str = str(e)
         logger.error(f"yt-dlp DownloadError for job {job_id}: {err_str}")
-
-        if 'Sign in' in err_str or 'bot' in err_str.lower() or 'cookies' in err_str.lower():
-            friendly_error = (
-                "YouTube bot detection triggered. "
-                "Go to Settings and select your browser or configure cookies.txt."
-            )
-        elif 'Private video' in err_str:
-            friendly_error = "This is a private video. You must be logged in and have access to it."
-        elif 'not available' in err_str.lower():
-            friendly_error = "This video is not available in your region or has been removed."
-        elif 'ffmpeg' in err_str.lower():
-            friendly_error = "FFmpeg error during audio/video processing. Try a different quality or format."
-        else:
-            friendly_error = err_str[:300]
+        friendly_error = _classify_ytdlp_error(err_str)
 
         job_manager.update_job(job_id, {
             "status": "error",
@@ -628,6 +696,12 @@ def download_media_job(job_id: str, url: str, format_type: str, quality: str, jo
             "error": str(err)[:300],
         }, force=True)
         raise err
+    finally:
+        if temp_cookie_path and os.path.exists(temp_cookie_path):
+            try:
+                os.remove(temp_cookie_path)
+            except Exception:
+                pass
 
 
 def download_direct_file(job_id: str, url: str, job_manager) -> str:

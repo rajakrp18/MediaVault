@@ -1,6 +1,90 @@
 export const PRODUCTION_API_URL = 'https://mediavault-4tn1.onrender.com';
 export const STORAGE_API_KEY = 'mediavault_api_base_override';
 export const STORAGE_THEME_KEY = 'mediavault_theme';
+export const STORAGE_SESSION_COOKIES_KEY = 'mediavault_session_cookies';
+
+export function getSessionCookies() {
+  if (typeof window === 'undefined') return '';
+  try {
+    return window.sessionStorage.getItem(STORAGE_SESSION_COOKIES_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function setSessionCookies(cookiesText) {
+  if (typeof window === 'undefined') return;
+  try {
+    const clean = (cookiesText || '').trim();
+    if (clean) {
+      window.sessionStorage.setItem(STORAGE_SESSION_COOKIES_KEY, clean);
+    } else {
+      window.sessionStorage.removeItem(STORAGE_SESSION_COOKIES_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function isValidNetscapeCookies(text) {
+  const clean = (text || '').trim();
+  if (!clean) return false;
+  const lines = clean.split(/\r?\n/).filter((l) => l.trim() && !l.trim().startsWith('#'));
+  return lines.some((l) => l.split('\t').length >= 6);
+}
+
+export function classifyErrorRecovery(errorMsg, { isCloud = false, cloudBrowserMismatch = false } = {}) {
+  const msg = (errorMsg || '').toLowerCase();
+
+  if (cloudBrowserMismatch || (msg.includes('could not find') && msg.includes('cookie'))) {
+    return {
+      kind: 'cloud_browser_stuck',
+      headline: 'Cloud backend is set to local browser cookies',
+      steps: [
+        'A desktop browser profile (like Chrome) cannot be read inside a remote cloud server.',
+        'Click "Switch Server to cookies.txt" below, then retry your link.',
+      ],
+    };
+  }
+
+  if (
+    msg.includes('authentication') ||
+    msg.includes('not a bot') ||
+    msg.includes('bot detection') ||
+    msg.includes('sign in') ||
+    msg.includes('cookies')
+  ) {
+    return {
+      kind: 'needs_cookies',
+      headline: isCloud
+        ? 'YouTube requires session cookies for this cloud request'
+        : 'YouTube requires browser authentication',
+      steps: isCloud
+        ? [
+            '1. Install "Get cookies.txt LOCALLY" in Chrome or Edge and sign into youtube.com.',
+            '2. Click the extension -> Export -> upload or paste the cookies.txt file in Auth Settings.',
+            '3. Your cookies stay in your browser session only and are deleted on the server right after extraction.',
+          ]
+        : [
+            '1. Open Auth Settings and choose Firefox / Edge / Chrome (or export cookies.txt).',
+            '2. If your browser locks its cookie file while open, use cookies.txt instead.',
+          ],
+    };
+  }
+
+  if (msg.includes('unavailable') || msg.includes('removed') || msg.includes('region')) {
+    return {
+      kind: 'unavailable',
+      headline: 'Video unavailable on source platform',
+      steps: [
+        'Verify that this exact link opens and plays in a regular incognito browser tab.',
+        'Deleted, age-restricted, member-only, or private videos cannot be fetched without valid access cookies.',
+      ],
+    };
+  }
+
+  return null;
+}
 
 function isLocalHostname(hostname) {
   if (!hostname) return false;

@@ -20,10 +20,12 @@ import {
   Cloud,
   CheckCircle2,
   BookOpen,
+  RefreshCw,
 } from 'lucide-react';
 import {
   getApiBase,
   isRemoteBackend,
+  getSessionCookies,
   STORAGE_THEME_KEY,
 } from './lib/api';
 
@@ -42,15 +44,19 @@ export default function App() {
   const [apiBase, setApiBase] = useState(() => getApiBase());
   const [showSettings, setShowSettings] = useState(false);
 
-  const [engineStatus, setEngineStatus] = useState('connecting'); // connecting | online | offline
+  const [engineStatus, setEngineStatus] = useState('connecting');
   const [engineLatency, setEngineLatency] = useState(null);
   const [cookieBrowser, setCookieBrowser] = useState(null);
-  const [cookiesFileExists, setCookiesFileExists] = useState(true); // optimistic until checked
+  const [cookiesFileExists, setCookiesFileExists] = useState(true);
+  const [backendIsCloud, setBackendIsCloud] = useState(false);
+  const [sessionCookies, setSessionCookiesState] = useState(() => getSessionCookies());
+  const [resettingCloudAuth, setResettingCloudAuth] = useState(false);
   const [bannerDismissed, setBannerDismissed] = useState(false);
 
   const [handoffUrl, setHandoffUrl] = useState({ target: null, url: '', nonce: 0 });
 
-  const isRemote = isRemoteBackend(apiBase);
+  const isRemote = isRemoteBackend(apiBase) || backendIsCloud;
+  const cloudBrowserMismatch = isRemote && Boolean(cookieBrowser);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -84,9 +90,11 @@ export default function App() {
         throw new Error(`HTTP ${healthRes.status}`);
       }
 
+      const healthData = await healthRes.json();
       const latency = Math.max(1, Math.round(performance.now() - startedAt));
       setEngineLatency(latency);
       setEngineStatus('online');
+      setBackendIsCloud(Boolean(healthData?.is_cloud));
 
       const [settingsRes, filesRes] = await Promise.allSettled([
         fetch(`${apiBase}/api/settings`, { signal: controller.signal }),
@@ -97,6 +105,9 @@ export default function App() {
         const sData = await settingsRes.value.json();
         setCookieBrowser(sData.cookie_browser || null);
         setCookiesFileExists(Boolean(sData.cookies_file_exists));
+        if (typeof sData.is_cloud === 'boolean') {
+          setBackendIsCloud(sData.is_cloud);
+        }
       }
 
       if (filesRes.status === 'fulfilled' && filesRes.value.ok) {
@@ -121,6 +132,27 @@ export default function App() {
     setEngineStatus('connecting');
     runHealthCheck();
   }, [runHealthCheck]);
+
+  const resetCloudCookieBrowser = useCallback(async () => {
+    setResettingCloudAuth(true);
+    try {
+      const res = await fetch(`${apiBase}/api/settings`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ browser: null }),
+      });
+      if (res.ok) {
+        setCookieBrowser(null);
+        await runHealthCheck();
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    } finally {
+      setResettingCloudAuth(false);
+    }
+  }, [apiBase, runHealthCheck]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -150,7 +182,20 @@ export default function App() {
     setActiveTab(targetTab);
   }, []);
 
-  const hasAuthConfigured = Boolean(cookieBrowser) || cookiesFileExists;
+  const hasSessionCookies = Boolean(sessionCookies && sessionCookies.trim());
+  const hasAuthConfigured =
+    hasSessionCookies || (!cloudBrowserMismatch && (Boolean(cookieBrowser) || cookiesFileExists));
+
+  let authPillLabel = 'Configure Auth';
+  if (cloudBrowserMismatch) {
+    authPillLabel = `Fix Auth: ${cookieBrowser}`;
+  } else if (hasSessionCookies) {
+    authPillLabel = 'Auth: Your cookies.txt';
+  } else if (cookieBrowser) {
+    authPillLabel = `Auth: ${cookieBrowser}`;
+  } else if (cookiesFileExists) {
+    authPillLabel = isRemote ? 'Auth: Server cookies.txt' : 'Auth: cookies.txt';
+  }
 
   return (
     <div className="min-h-screen flex flex-col justify-between pb-10">
@@ -243,7 +288,7 @@ export default function App() {
                 className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold border transition-all cursor-pointer ${
                   hasAuthConfigured
                     ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-500 hover:bg-emerald-500/15'
-                    : 'bg-amber-500/10 border-amber-500/30 text-amber-400 hover:bg-amber-500/15'
+                    : 'bg-amber-500/10 border-amber-500/35 text-amber-500 hover:bg-amber-500/15'
                 }`}
               >
                 {hasAuthConfigured ? (
@@ -251,13 +296,7 @@ export default function App() {
                 ) : (
                   <Settings className="w-3.5 h-3.5 shrink-0" />
                 )}
-                <span>
-                  {cookieBrowser
-                    ? `Auth: ${cookieBrowser}`
-                    : cookiesFileExists
-                      ? 'Auth: cookies.txt'
-                      : 'Configure Auth'}
-                </span>
+                <span>{authPillLabel}</span>
               </button>
             </div>
           </div>
@@ -274,25 +313,52 @@ export default function App() {
             </div>
           )}
 
+          {/* Cloud Server Stuck on Desktop Browser Mode Banner */}
+          {engineStatus === 'online' && cloudBrowserMismatch && (
+            <div className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/35 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs sm:text-sm animate-fadeIn">
+              <div className="flex items-start sm:items-center gap-2.5 text-amber-500">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 sm:mt-0" />
+                <span>
+                  <strong>Action needed:</strong> The cloud server is currently set to read desktop <code className="font-mono-num">{cookieBrowser}</code> cookies, which do not exist on Render. Switch it back to <code className="font-mono-num">cookies.txt</code> to extract YouTube videos.
+                </span>
+              </div>
+              <button
+                type="button"
+                disabled={resettingCloudAuth}
+                onClick={resetCloudCookieBrowser}
+                className="btn-primary py-2 px-4 text-xs shrink-0"
+              >
+                {resettingCloudAuth ? (
+                  <>
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    <span>Switching...</span>
+                  </>
+                ) : (
+                  <span>Switch Server to cookies.txt</span>
+                )}
+              </button>
+            </div>
+          )}
+
           {/* Contextual Warning Only When Online & No Cookies Found */}
-          {engineStatus === 'online' && !hasAuthConfigured && !bannerDismissed && (
+          {engineStatus === 'online' && !cloudBrowserMismatch && !hasAuthConfigured && !bannerDismissed && (
             <div className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-between gap-3 text-xs sm:text-sm animate-fadeIn">
               <div
-                className="flex items-center gap-2.5 text-amber-400 cursor-pointer flex-1"
+                className="flex items-center gap-2.5 text-amber-500 cursor-pointer flex-1"
                 onClick={() => setShowSettings(true)}
               >
                 <AlertTriangle className="w-4 h-4 shrink-0" />
                 <span>
-                  <strong>No YouTube cookies detected</strong> — YouTube extractions may hit bot checks until you configure browser cookies or <code className="font-mono-num">cookies.txt</code>.
+                  <strong>No YouTube cookies active</strong> — YouTube extractions may hit bot checks until you upload/paste <code className="font-mono-num">cookies.txt</code> in Auth Settings.
                 </span>
               </div>
               <div className="flex items-center gap-2 shrink-0">
                 <button
                   type="button"
                   onClick={() => setShowSettings(true)}
-                  className="text-xs font-semibold text-amber-300 border border-amber-500/35 px-3 py-1.5 rounded-lg hover:bg-amber-500/20 transition-colors cursor-pointer"
+                  className="text-xs font-semibold text-amber-500 border border-amber-500/35 px-3 py-1.5 rounded-lg hover:bg-amber-500/20 transition-colors cursor-pointer"
                 >
-                  Configure
+                  Open Auth
                 </button>
                 <button
                   type="button"
@@ -311,6 +377,10 @@ export default function App() {
             {activeTab === 'single' && (
               <SingleDownloader
                 API_BASE={apiBase}
+                isCloud={isRemote}
+                cloudBrowserMismatch={cloudBrowserMismatch}
+                onResetCloudAuth={resetCloudCookieBrowser}
+                onOpenSettings={() => setShowSettings(true)}
                 onDownloadSuccess={handleDownloadSuccess}
                 onSwitchToPlaylist={(url) => handleOpenInTab('playlist', url)}
                 incomingUrl={handoffUrl.target === 'single' ? handoffUrl : null}
@@ -319,13 +389,24 @@ export default function App() {
             {activeTab === 'playlist' && (
               <PlaylistExtractor
                 API_BASE={apiBase}
+                isCloud={isRemote}
+                cloudBrowserMismatch={cloudBrowserMismatch}
+                onResetCloudAuth={resetCloudCookieBrowser}
+                onOpenSettings={() => setShowSettings(true)}
                 onDownloadSuccess={handleDownloadSuccess}
                 onSwitchToSingle={(url) => handleOpenInTab('single', url)}
                 incomingUrl={handoffUrl.target === 'playlist' ? handoffUrl : null}
               />
             )}
             {activeTab === 'bulk' && (
-              <BulkDownloader API_BASE={apiBase} onDownloadSuccess={handleDownloadSuccess} />
+              <BulkDownloader
+                API_BASE={apiBase}
+                isCloud={isRemote}
+                cloudBrowserMismatch={cloudBrowserMismatch}
+                onResetCloudAuth={resetCloudCookieBrowser}
+                onOpenSettings={() => setShowSettings(true)}
+                onDownloadSuccess={handleDownloadSuccess}
+              />
             )}
             {activeTab === 'library' && (
               <FileLibrary
@@ -396,12 +477,14 @@ export default function App() {
         <CookieSettings
           key={apiBase}
           API_BASE={apiBase}
+          onSessionCookiesChange={(val) => setSessionCookiesState(val)}
           onApiBaseChange={(nextBase) => {
             setApiBase(nextBase);
             setEngineStatus('connecting');
           }}
           onClose={() => {
             setShowSettings(false);
+            setSessionCookiesState(getSessionCookies());
             runHealthCheck();
           }}
         />
