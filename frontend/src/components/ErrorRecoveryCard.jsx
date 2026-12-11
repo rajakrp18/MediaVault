@@ -4,6 +4,7 @@ import { classifyErrorRecovery } from '../lib/api';
 
 export default function ErrorRecoveryCard({
   error,
+  preview = null,
   title = 'Extraction Error',
   isCloud = false,
   cloudBrowserMismatch = false,
@@ -32,7 +33,28 @@ export default function ErrorRecoveryCard({
   };
 
   return (
-    <div className="mt-4 p-4 sm:p-5 rounded-2xl bg-rose-500/10 border border-rose-500/30 space-y-3 animate-fadeIn">
+    <div className="mt-4 p-4 sm:p-5 rounded-2xl bg-rose-500/10 border border-rose-500/30 space-y-3.5 animate-fadeIn">
+      {preview?.thumbnail && (
+        <div className="flex items-center gap-3.5 p-3 rounded-xl bg-[var(--panel-bg)] border border-subtle">
+          <img
+            src={preview.thumbnail}
+            alt={preview.title || 'Detected video'}
+            className="w-24 aspect-video object-cover rounded-lg border border-subtle shrink-0"
+          />
+          <div className="min-w-0">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-accent block">
+              Link Recognized (Stream Blocked on Cloud IP)
+            </span>
+            <p className="text-xs sm:text-sm font-semibold text-heading truncate mt-0.5">
+              {preview.title || 'YouTube Video'}
+            </p>
+            {preview.uploader && (
+              <p className="text-xs text-muted truncate">{preview.uploader}</p>
+            )}
+          </div>
+        </div>
+      )}
+
       <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
         <div className="flex items-start gap-3 text-rose-400">
           <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" />

@@ -27,6 +27,16 @@ import ErrorRecoveryCard from './ErrorRecoveryCard';
 
 const EXTRA_AUDIO_PRESETS = ['M4A (AAC High)', 'WAV (Lossless)'];
 
+function fallbackYoutubePreview(url) {
+  const m = (url || '').match(/(?:v=|youtu\.be\/|\/shorts\/)([A-Za-z0-9_-]{11})/);
+  if (!m) return null;
+  return {
+    title: null,
+    uploader: null,
+    thumbnail: `https://i.ytimg.com/vi/${m[1]}/hqdefault.jpg`,
+  };
+}
+
 export default function SingleDownloader({
   API_BASE,
   isCloud = false,
@@ -41,6 +51,7 @@ export default function SingleDownloader({
   const [loadingInfo, setLoadingInfo] = useState(false);
   const [mediaInfo, setMediaInfo] = useState(null);
   const [error, setError] = useState(null);
+  const [errorPreview, setErrorPreview] = useState(null);
 
   const [formatType, setFormatType] = useState('video');
   const [quality, setQuality] = useState('Best Quality');
@@ -60,6 +71,7 @@ export default function SingleDownloader({
 
     setLoadingInfo(true);
     setError(null);
+    setErrorPreview(null);
     setMediaInfo(null);
     setProgressData(null);
     setJobId(null);
@@ -77,6 +89,11 @@ export default function SingleDownloader({
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
+        if (data.preview) {
+          setErrorPreview(data.preview);
+        } else {
+          setErrorPreview(fallbackYoutubePreview(clean));
+        }
         throw new Error(data.detail || 'Could not parse media details');
       }
 
@@ -281,6 +298,7 @@ export default function SingleDownloader({
                     setUrl('');
                     setMediaInfo(null);
                     setError(null);
+                    setErrorPreview(null);
                     setProgressData(null);
                   }}
                   className="text-xs font-semibold p-1.5 rounded-lg bg-subtle hover:bg-[var(--surface-hover)] text-muted hover:text-heading border border-subtle transition-colors cursor-pointer"
@@ -317,6 +335,7 @@ export default function SingleDownloader({
 
         <ErrorRecoveryCard
           error={error}
+          preview={errorPreview}
           title="Media Extraction Error"
           isCloud={isCloud}
           cloudBrowserMismatch={cloudBrowserMismatch}

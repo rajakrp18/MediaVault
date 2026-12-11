@@ -16,6 +16,7 @@ from job_manager import job_manager
 from downloader import (
     fetch_media_info,
     download_media_job,
+    MediaExtractionError,
     DOWNLOADS_DIR,
     IS_CLOUD,
     set_cookie_browser,
@@ -112,6 +113,11 @@ def get_info(req: InfoRequest):
     try:
         info = fetch_media_info(req.url, cookies_txt=req.cookies_txt)
         return {"success": True, "data": info}
+    except MediaExtractionError as e:
+        return JSONResponse(
+            status_code=400,
+            content={"success": False, "detail": str(e), "preview": e.preview},
+        )
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 

@@ -1,4 +1,5 @@
 import os
+import re
 import time
 import math
 import shutil
@@ -61,8 +62,18 @@ def get_cookie_browser():
 
 
 def _has_server_cookies_file() -> Optional[str]:
+    # 1. Render / cloud environment variable YOUTUBE_COOKIES_TXT
+    env_cookies = os.environ.get("YOUTUBE_COOKIES_TXT", "").strip()
+    if len(env_cookies) > 100:
+        env_cookie_path = os.path.join(tempfile.gettempdir(), "mediavault_env_cookies.txt")
+        with open(env_cookie_path, "w", encoding="utf-8") as f:
+            f.write(env_cookies + "\n")
+        return env_cookie_path
+
+    # 2. Render Secret Files (/etc/secrets/cookies.txt) or local backend directory
     backend_dir = os.path.dirname(__file__)
     candidate_files = [
+        "/etc/secrets/cookies.txt",
         os.path.join(backend_dir, "cookies.txt"),
         os.path.join(backend_dir, "cookies"),
         os.path.join(backend_dir, "youtube.com_cookies.txt"),
@@ -72,6 +83,47 @@ def _has_server_cookies_file() -> Optional[str]:
         if os.path.exists(cf) and os.path.getsize(cf) > 100:
             return cf
     return None
+
+
+def fetch_youtube_oembed(url: str) -> Optional[Dict[str, Any]]:
+    """Fetch instant video title, creator, and thumbnail via YouTube oEmbed (never requires cookies)."""
+    lower = url.lower()
+    if "youtube.com" not in lower and "youtu.be" not in lower:
+        return None
+    try:
+        r = requests.get(
+            "https://www.youtube.com/oembed",
+            params={"url": url, "format": "json"},
+            timeout=4,
+        )
+        if r.status_code == 200:
+            d = r.json()
+            return {
+                "title": d.get("title"),
+                "uploader": d.get("author_name"),
+                "thumbnail": d.get("thumbnail_url"),
+            }
+    except Exception:
+        pass
+
+    m = re.search(r"(?:v=|youtu\.be/|/shorts/)([A-Za-z0-9_-]{11})", url)
+    if m:
+        vid = m.group(1)
+        return {
+            "title": None,
+            "uploader": None,
+            "thumbnail": f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
+        }
+    return None
+
+
+def _is_auth_or_bot_error(err_str: str) -> bool:
+    err_lower = err_str.lower()
+    return (
+        "sign in" in err_lower
+        or "not a bot" in err_lower
+        or ("cookie" in err_lower and ("invalid" in err_lower or "expired" in err_lower or "could not" in err_lower))
+    )
 
 
 def _write_temp_cookies_file(cookies_txt: Optional[str]) -> Optional[str]:
@@ -202,6 +254,40 @@ def embed_id3_metadata(filepath: str, title: str, artist: str, thumbnail_url: st
         logger.warning(f"Failed to embed ID3 tags: {tag_err}")
 
 
+class MediaExtractionError(ValueError):
+    def __init__(self, message: str, preview: Optional[Dict[str, Any]] = None):
+        super().__init__(message)
+        self.preview = preview
+
+
+def _extract_info_with_fallback(
+    url: str,
+    opts: Dict[str, Any],
+    download: bool,
+    allow_cookieless_fallback: bool,
+) -> Tuple[Dict[str, Any], Any]:
+    """Run yt-dlp extraction and fall back to cookieless mode if stale server cookies fail."""
+    try:
+        ytdl = yt_dlp.YoutubeDL(opts)
+        info = ytdl.extract_info(url, download=download)
+        return info, ytdl
+    except yt_dlp.utils.DownloadError as first_err:
+        has_server_cookie = ('cookiefile' in opts) or ('cookiesfrombrowser' in opts)
+        if allow_cookieless_fallback and has_server_cookie and _is_auth_or_bot_error(str(first_err)):
+            logger.warning("Server cookie extraction failed bot/auth check; retrying cookieless...")
+            cookieless_opts = {
+                k: v for k, v in opts.items()
+                if k not in ('cookiefile', 'cookiesfrombrowser')
+            }
+            try:
+                ytdl2 = yt_dlp.YoutubeDL(cookieless_opts)
+                info2 = ytdl2.extract_info(url, download=download)
+                return info2, ytdl2
+            except yt_dlp.utils.DownloadError:
+                raise first_err
+        raise
+
+
 def _classify_ytdlp_error(err_str: str) -> str:
     err_lower = err_str.lower()
     if 'could not find' in err_lower and 'cookie' in err_lower:
@@ -263,138 +349,144 @@ def fetch_media_info(url: str, cookies_txt: Optional[str] = None) -> Dict[str, A
         opts['extractor_args'] = {'youtube': {'skip': ['hls', 'dash', 'translated_subs']}}
 
     try:
-        with yt_dlp.YoutubeDL(opts) as ytdl:
-            info = ytdl.extract_info(clean_url, download=False)
-            if not info:
-                raise ValueError("Unable to extract info from URL")
+        info, _ = _extract_info_with_fallback(
+            clean_url,
+            opts,
+            download=False,
+            allow_cookieless_fallback=not bool(cookies_txt and cookies_txt.strip()),
+        )
+        if not info:
+            raise ValueError("Unable to extract info from URL")
 
-            is_playlist = (
-                info.get('_type') == 'playlist'
-                or 'entries' in info
-                or 'playlist' in lower_url
-                or 'list=' in lower_url
-            )
+        is_playlist = (
+            info.get('_type') == 'playlist'
+            or 'entries' in info
+            or 'playlist' in lower_url
+            or 'list=' in lower_url
+        )
 
-            if is_playlist:
-                entries = []
-                raw_entries = info.get('entries', [])
-                for idx, entry in enumerate(raw_entries):
-                    if not entry:
-                        continue
-                    v_id = entry.get('id') or entry.get('url')
-                    title = entry.get('title') or f"Video #{idx + 1}"
-                    v_url = (
-                        entry.get('webpage_url')
-                        or entry.get('url')
-                        or (f"https://www.youtube.com/watch?v={v_id}" if v_id else clean_url)
-                    )
-
-                    thumb = entry.get('thumbnail')
-                    if not thumb and entry.get('thumbnails'):
-                        thumb = entry.get('thumbnails')[0].get('url')
-                    if not thumb and v_id:
-                        thumb = f"https://i.ytimg.com/vi/{v_id}/hqdefault.jpg"
-
-                    entries.append({
-                        "index": idx + 1,
-                        "id": v_id,
-                        "title": title,
-                        "url": v_url,
-                        "duration": entry.get('duration', 0),
-                        "uploader": entry.get('uploader') or entry.get('channel') or info.get('uploader') or "Unknown Channel",
-                        "thumbnail": thumb
-                    })
-
-                result = {
-                    "type": "playlist",
-                    "title": info.get('title', 'YouTube Playlist'),
-                    "uploader": info.get('uploader') or info.get('channel') or "Unknown Channel",
-                    "item_count": len(entries),
-                    "entries": entries,
-                    "thumbnail": entries[0]['thumbnail'] if entries else None
-                }
-            else:
-                formats = info.get('formats', [])
-                duration = info.get('duration') or 0
-
-                # Find best audio stream size to estimate merged MP4 sizes accurately
-                best_audio_bytes = 0
-                for f in formats:
-                    if f.get('vcodec') == 'none' and f.get('acodec') not in (None, 'none'):
-                        est = _estimate_format_bytes(f, duration)
-                        if est > best_audio_bytes:
-                            best_audio_bytes = est
-
-                # Collect available video quality tiers + estimated size per tier
-                video_tier_formats: Dict[str, List[Dict[str, Any]]] = {}
-                for f in formats:
-                    h = f.get('height')
-                    if h and isinstance(h, int) and h >= 360 and f.get('vcodec') not in (None, 'none'):
-                        label = _height_to_label(h)
-                        video_tier_formats.setdefault(label, []).append(f)
-
-                sorted_qualities = sorted(
-                    video_tier_formats.keys(),
-                    key=lambda x: int(''.join(filter(str.isdigit, x)) or 0),
-                    reverse=True
+        if is_playlist:
+            entries = []
+            raw_entries = info.get('entries', [])
+            for idx, entry in enumerate(raw_entries):
+                if not entry:
+                    continue
+                v_id = entry.get('id') or entry.get('url')
+                title = entry.get('title') or f"Video #{idx + 1}"
+                v_url = (
+                    entry.get('webpage_url')
+                    or entry.get('url')
+                    or (f"https://www.youtube.com/watch?v={v_id}" if v_id else clean_url)
                 )
 
-                video_quality_sizes: Dict[str, int] = {}
-                for label in sorted_qualities:
-                    candidates = video_tier_formats[label]
-                    # Prefer mp4 containers (matches download format selector priority)
-                    mp4_candidates = [c for c in candidates if c.get('ext') == 'mp4']
-                    pool = mp4_candidates if mp4_candidates else candidates
-                    best_fmt = max(pool, key=lambda c: _estimate_format_bytes(c, duration))
-                    v_bytes = _estimate_format_bytes(best_fmt, duration)
-                    if v_bytes > 0:
-                        needs_audio = best_fmt.get('acodec') in (None, 'none')
-                        video_quality_sizes[label] = v_bytes + (best_audio_bytes if needs_audio else 0)
+                thumb = entry.get('thumbnail')
+                if not thumb and entry.get('thumbnails'):
+                    thumb = entry.get('thumbnails')[0].get('url')
+                if not thumb and v_id:
+                    thumb = f"https://i.ytimg.com/vi/{v_id}/hqdefault.jpg"
 
-                if not sorted_qualities:
-                    sorted_qualities = ["Best Quality", "720p", "360p"]
-                else:
-                    top_label = sorted_qualities[0]
-                    sorted_qualities.insert(0, "Best Quality")
-                    if top_label in video_quality_sizes:
-                        video_quality_sizes["Best Quality"] = video_quality_sizes[top_label]
+                entries.append({
+                    "index": idx + 1,
+                    "id": v_id,
+                    "title": title,
+                    "url": v_url,
+                    "duration": entry.get('duration', 0),
+                    "uploader": entry.get('uploader') or entry.get('channel') or info.get('uploader') or "Unknown Channel",
+                    "thumbnail": thumb
+                })
 
-                audio_qualities = ["320 kbps (High)", "256 kbps (Medium)", "128 kbps (Standard)"]
-                audio_quality_sizes: Dict[str, int] = {}
-                if duration > 0:
-                    audio_quality_sizes["320 kbps (High)"] = int((320 * 1000 / 8) * duration)
-                    audio_quality_sizes["256 kbps (Medium)"] = int((256 * 1000 / 8) * duration)
-                    audio_quality_sizes["128 kbps (Standard)"] = int((128 * 1000 / 8) * duration)
-                    audio_quality_sizes["M4A (AAC High)"] = best_audio_bytes or int((160 * 1000 / 8) * duration)
-                    audio_quality_sizes["WAV (Lossless)"] = int(176400 * duration)
+            result = {
+                "type": "playlist",
+                "title": info.get('title', 'YouTube Playlist'),
+                "uploader": info.get('uploader') or info.get('channel') or "Unknown Channel",
+                "item_count": len(entries),
+                "entries": entries,
+                "thumbnail": entries[0]['thumbnail'] if entries else None
+            }
+        else:
+            formats = info.get('formats', [])
+            duration = info.get('duration') or 0
 
-                thumbnails = info.get('thumbnails', [])
-                thumbnail = info.get('thumbnail')
-                if not thumbnail and thumbnails:
-                    thumbnail = thumbnails[-1].get('url')
+            # Find best audio stream size to estimate merged MP4 sizes accurately
+            best_audio_bytes = 0
+            for f in formats:
+                if f.get('vcodec') == 'none' and f.get('acodec') not in (None, 'none'):
+                    est = _estimate_format_bytes(f, duration)
+                    if est > best_audio_bytes:
+                        best_audio_bytes = est
 
-                result = {
-                    "type": "single",
-                    "title": info.get('title', 'Video'),
-                    "uploader": info.get('uploader') or info.get('channel') or "Unknown Uploader",
-                    "duration": duration,
-                    "view_count": info.get('view_count', 0),
-                    "thumbnail": thumbnail,
-                    "video_qualities": sorted_qualities,
-                    "audio_qualities": audio_qualities,
-                    "video_quality_sizes": video_quality_sizes,
-                    "audio_quality_sizes": audio_quality_sizes,
-                    "url": info.get('webpage_url', clean_url)
-                }
+            # Collect available video quality tiers + estimated size per tier
+            video_tier_formats: Dict[str, List[Dict[str, Any]]] = {}
+            for f in formats:
+                h = f.get('height')
+                if h and isinstance(h, int) and h >= 360 and f.get('vcodec') not in (None, 'none'):
+                    label = _height_to_label(h)
+                    video_tier_formats.setdefault(label, []).append(f)
 
-            if len(_INFO_CACHE) >= _INFO_CACHE_MAX:
-                oldest_key = min(_INFO_CACHE.keys(), key=lambda k: _INFO_CACHE[k][0])
-                _INFO_CACHE.pop(oldest_key, None)
-            _INFO_CACHE[cache_key] = (now, result)
-            return result
+            sorted_qualities = sorted(
+                video_tier_formats.keys(),
+                key=lambda x: int(''.join(filter(str.isdigit, x)) or 0),
+                reverse=True
+            )
+
+            video_quality_sizes: Dict[str, int] = {}
+            for label in sorted_qualities:
+                candidates = video_tier_formats[label]
+                # Prefer mp4 containers (matches download format selector priority)
+                mp4_candidates = [c for c in candidates if c.get('ext') == 'mp4']
+                pool = mp4_candidates if mp4_candidates else candidates
+                best_fmt = max(pool, key=lambda c: _estimate_format_bytes(c, duration))
+                v_bytes = _estimate_format_bytes(best_fmt, duration)
+                if v_bytes > 0:
+                    needs_audio = best_fmt.get('acodec') in (None, 'none')
+                    video_quality_sizes[label] = v_bytes + (best_audio_bytes if needs_audio else 0)
+
+            if not sorted_qualities:
+                sorted_qualities = ["Best Quality", "720p", "360p"]
+            else:
+                top_label = sorted_qualities[0]
+                sorted_qualities.insert(0, "Best Quality")
+                if top_label in video_quality_sizes:
+                    video_quality_sizes["Best Quality"] = video_quality_sizes[top_label]
+
+            audio_qualities = ["320 kbps (High)", "256 kbps (Medium)", "128 kbps (Standard)"]
+            audio_quality_sizes: Dict[str, int] = {}
+            if duration > 0:
+                audio_quality_sizes["320 kbps (High)"] = int((320 * 1000 / 8) * duration)
+                audio_quality_sizes["256 kbps (Medium)"] = int((256 * 1000 / 8) * duration)
+                audio_quality_sizes["128 kbps (Standard)"] = int((128 * 1000 / 8) * duration)
+                audio_quality_sizes["M4A (AAC High)"] = best_audio_bytes or int((160 * 1000 / 8) * duration)
+                audio_quality_sizes["WAV (Lossless)"] = int(176400 * duration)
+
+            thumbnails = info.get('thumbnails', [])
+            thumbnail = info.get('thumbnail')
+            if not thumbnail and thumbnails:
+                thumbnail = thumbnails[-1].get('url')
+
+            result = {
+                "type": "single",
+                "title": info.get('title', 'Video'),
+                "uploader": info.get('uploader') or info.get('channel') or "Unknown Uploader",
+                "duration": duration,
+                "view_count": info.get('view_count', 0),
+                "thumbnail": thumbnail,
+                "video_qualities": sorted_qualities,
+                "audio_qualities": audio_qualities,
+                "video_quality_sizes": video_quality_sizes,
+                "audio_quality_sizes": audio_quality_sizes,
+                "url": info.get('webpage_url', clean_url)
+            }
+
+        if len(_INFO_CACHE) >= _INFO_CACHE_MAX:
+            oldest_key = min(_INFO_CACHE.keys(), key=lambda k: _INFO_CACHE[k][0])
+            _INFO_CACHE.pop(oldest_key, None)
+        _INFO_CACHE[cache_key] = (now, result)
+        return result
 
     except yt_dlp.utils.DownloadError as e:
-        raise ValueError(_classify_ytdlp_error(str(e)))
+        err_str = str(e)
+        preview = fetch_youtube_oembed(clean_url) if _is_auth_or_bot_error(err_str) else None
+        raise MediaExtractionError(_classify_ytdlp_error(err_str), preview=preview)
     finally:
         if temp_cookie_path and os.path.exists(temp_cookie_path):
             try:
@@ -610,65 +702,69 @@ def download_media_job(
     }, force=True)
 
     try:
-        with yt_dlp.YoutubeDL(ydl_opts) as ytdl:
-            info = ytdl.extract_info(url, download=True)
+        info, ytdl = _extract_info_with_fallback(
+            url,
+            ydl_opts,
+            download=True,
+            allow_cookieless_fallback=not bool(cookies_txt and cookies_txt.strip()),
+        )
 
-            if info is None:
-                raise ValueError("yt-dlp returned no info — download may have been blocked or URL is invalid.")
+        if info is None:
+            raise ValueError("yt-dlp returned no info — download may have been blocked or URL is invalid.")
 
-            filename = ytdl.prepare_filename(info)
+        filename = ytdl.prepare_filename(info)
 
-            if format_type == 'audio':
-                ext = 'mp3'
-                if 'm4a' in quality.lower():
-                    ext = 'm4a'
-                elif 'wav' in quality.lower():
-                    ext = 'wav'
-                filename = os.path.splitext(filename)[0] + f".{ext}"
+        if format_type == 'audio':
+            ext = 'mp3'
+            if 'm4a' in quality.lower():
+                ext = 'm4a'
+            elif 'wav' in quality.lower():
+                ext = 'wav'
+            filename = os.path.splitext(filename)[0] + f".{ext}"
 
-                if ext == 'mp3':
-                    job_manager.update_job(job_id, {
-                        "status": "processing",
-                        "stage": "Embedding ID3 tags & cover art...",
-                        "progress": max(stream_state["last_percent"], 96.0),
-                        "speed": "ID3 Tagging",
-                        "eta": "Almost done",
-                    }, force=True)
+            if ext == 'mp3':
+                job_manager.update_job(job_id, {
+                    "status": "processing",
+                    "stage": "Embedding ID3 tags & cover art...",
+                    "progress": max(stream_state["last_percent"], 96.0),
+                    "speed": "ID3 Tagging",
+                    "eta": "Almost done",
+                }, force=True)
 
-                    title = info.get('title')
-                    artist = info.get('uploader') or info.get('channel')
-                    thumbnails = info.get('thumbnails', [])
-                    thumb = info.get('thumbnail') or (thumbnails[-1].get('url') if thumbnails else None)
-                    embed_id3_metadata(filename, title, artist, thumb)
+                title = info.get('title')
+                artist = info.get('uploader') or info.get('channel')
+                thumbnails = info.get('thumbnails', [])
+                thumb = info.get('thumbnail') or (thumbnails[-1].get('url') if thumbnails else None)
+                embed_id3_metadata(filename, title, artist, thumb)
 
-            elif format_type == 'video':
-                base_name = os.path.splitext(filename)[0]
-                if os.path.exists(base_name + '.mp4'):
-                    filename = base_name + '.mp4'
-                elif not os.path.exists(filename):
-                    for f in os.listdir(DOWNLOADS_DIR):
-                        if f.startswith(os.path.basename(base_name)[:30]):
-                            filename = os.path.join(DOWNLOADS_DIR, f)
-                            break
+        elif format_type == 'video':
+            base_name = os.path.splitext(filename)[0]
+            if os.path.exists(base_name + '.mp4'):
+                filename = base_name + '.mp4'
+            elif not os.path.exists(filename):
+                for f in os.listdir(DOWNLOADS_DIR):
+                    if f.startswith(os.path.basename(base_name)[:30]):
+                        filename = os.path.join(DOWNLOADS_DIR, f)
+                        break
 
-            basename = os.path.basename(filename)
-            final_size = os.path.getsize(filename) if os.path.exists(filename) else stream_state["completed_bytes"]
+        basename = os.path.basename(filename)
+        final_size = os.path.getsize(filename) if os.path.exists(filename) else stream_state["completed_bytes"]
 
-            job_manager.update_job(job_id, {
-                "status": "completed",
-                "stage": "Completed",
-                "progress": 100.0,
-                "downloaded_bytes": final_size,
-                "total_bytes": final_size,
-                "speed": "Done",
-                "eta": "0s",
-                "title": info.get('title', basename),
-                "thumbnail": info.get('thumbnail'),
-                "filename": basename,
-                "filepath": filename,
-            }, force=True)
-            logger.info(f"Job {job_id} completed: {filename}")
-            return filename
+        job_manager.update_job(job_id, {
+            "status": "completed",
+            "stage": "Completed",
+            "progress": 100.0,
+            "downloaded_bytes": final_size,
+            "total_bytes": final_size,
+            "speed": "Done",
+            "eta": "0s",
+            "title": info.get('title', basename),
+            "thumbnail": info.get('thumbnail'),
+            "filename": basename,
+            "filepath": filename,
+        }, force=True)
+        logger.info(f"Job {job_id} completed: {filename}")
+        return filename
 
     except yt_dlp.utils.DownloadError as e:
         err_str = str(e)
