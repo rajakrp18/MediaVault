@@ -61,9 +61,9 @@ export function classifyErrorRecovery(errorMsg, { isCloud = false, cloudBrowserM
         : 'YouTube requires browser authentication',
       steps: isCloud
         ? [
-            '1. Install "Get cookies.txt LOCALLY" in Chrome or Edge and sign into youtube.com.',
-            '2. Click the extension -> Export -> upload or paste the cookies.txt file in Auth Settings.',
-            '3. Your cookies stay in your browser session only and are deleted on the server right after extraction.',
+            '1. Chrome Settings has no export option — install the "Get cookies.txt LOCALLY" extension from the Chrome Web Store while signed into youtube.com.',
+            '2. Click the extension on youtube.com -> Export -> saves cookies.txt to your Downloads folder.',
+            '3. Click "Upload / Paste cookies.txt" and pick that file (stays in your browser session only).',
           ]
         : [
             '1. Open Auth Settings and choose Firefox / Edge / Chrome (or export cookies.txt).',

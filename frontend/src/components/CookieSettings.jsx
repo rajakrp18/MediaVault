@@ -382,15 +382,24 @@ export default function CookieSettings({
               How to get cookies.txt (30 seconds)
             </span>
           </div>
-          <ol className="text-xs text-muted space-y-1 list-decimal list-inside leading-relaxed">
+          <ol className="text-xs text-muted space-y-1.5 list-decimal list-inside leading-relaxed">
             <li>
-              Install the <strong className="text-heading">&quot;Get cookies.txt LOCALLY&quot;</strong> Chrome/Edge extension.
+              Chrome Settings cannot export <code className="font-mono-num">cookies.txt</code> directly — install the{' '}
+              <a
+                href="https://chromewebstore.google.com/search/Get%20cookies.txt%20LOCALLY"
+                target="_blank"
+                rel="noreferrer"
+                className="text-accent underline font-semibold"
+              >
+                &quot;Get cookies.txt LOCALLY&quot; Chrome Web Store extension
+              </a>
+              .
             </li>
             <li>
-              Open <strong className="text-heading">youtube.com</strong> signed into your account, click the extension, and click <strong className="text-heading">Export</strong>.
+              Open <strong className="text-heading">youtube.com</strong> signed into your account, click the puzzle/extension icon in Chrome&apos;s toolbar, and click <strong className="text-heading">Export</strong> (saves <code className="font-mono-num">cookies.txt</code> to your Downloads folder).
             </li>
             <li>
-              Upload that <code className="font-mono-num text-accent">.txt</code> file above and click <strong className="text-heading">Save Auth Settings</strong>.
+              Click <strong className="text-heading">Upload .txt</strong> above to load that file and click <strong className="text-heading">Save Auth Settings</strong>.
             </li>
           </ol>
         </div>

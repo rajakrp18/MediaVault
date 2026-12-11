@@ -266,26 +266,45 @@ def _extract_info_with_fallback(
     download: bool,
     allow_cookieless_fallback: bool,
 ) -> Tuple[Dict[str, Any], Any]:
-    """Run yt-dlp extraction and fall back to cookieless mode if stale server cookies fail."""
+    """Run yt-dlp extraction and fall back to cookieless & alternate clients if bot/auth blocked."""
     try:
         ytdl = yt_dlp.YoutubeDL(opts)
         info = ytdl.extract_info(url, download=download)
         return info, ytdl
     except yt_dlp.utils.DownloadError as first_err:
+        if not (allow_cookieless_fallback and _is_auth_or_bot_error(str(first_err))):
+            raise
+
+        base_cookieless = {
+            k: v for k, v in opts.items()
+            if k not in ('cookiefile', 'cookiesfrombrowser')
+        }
         has_server_cookie = ('cookiefile' in opts) or ('cookiesfrombrowser' in opts)
-        if allow_cookieless_fallback and has_server_cookie and _is_auth_or_bot_error(str(first_err)):
+
+        if has_server_cookie:
             logger.warning("Server cookie extraction failed bot/auth check; retrying cookieless...")
-            cookieless_opts = {
-                k: v for k, v in opts.items()
-                if k not in ('cookiefile', 'cookiesfrombrowser')
-            }
             try:
-                ytdl2 = yt_dlp.YoutubeDL(cookieless_opts)
+                ytdl2 = yt_dlp.YoutubeDL(base_cookieless)
                 info2 = ytdl2.extract_info(url, download=download)
                 return info2, ytdl2
             except yt_dlp.utils.DownloadError:
-                raise first_err
-        raise
+                pass
+
+        lower_url = url.lower()
+        if 'youtube.com' in lower_url or 'youtu.be' in lower_url:
+            logger.warning("Retrying YouTube extraction with alternate clients (android_vr, tv)...")
+            alt_opts = dict(base_cookieless)
+            yt_args = dict((alt_opts.get('extractor_args') or {}).get('youtube') or {})
+            yt_args['player_client'] = ['android_vr', 'tv']
+            alt_opts['extractor_args'] = {**(alt_opts.get('extractor_args') or {}), 'youtube': yt_args}
+            try:
+                ytdl3 = yt_dlp.YoutubeDL(alt_opts)
+                info3 = ytdl3.extract_info(url, download=download)
+                return info3, ytdl3
+            except yt_dlp.utils.DownloadError:
+                pass
+
+        raise first_err
 
 
 def _classify_ytdlp_error(err_str: str) -> str:
