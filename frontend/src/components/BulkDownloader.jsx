@@ -313,14 +313,14 @@ export default function BulkDownloader({
               >
                 {formatType === 'video' ? (
                   <>
-                    <option value="Best Quality">Best Quality</option>
-                    <option value="1080p">1080p Full HD</option>
-                    <option value="720p">720p HD</option>
-                    <option value="480p">480p SD</option>
+                    <option value="Best Quality">Best Quality (Auto H.264/VP9)</option>
+                    <option value="1080p">1080p Full HD MP4 (H.264 ★ Recommended)</option>
+                    <option value="720p">720p HD MP4 (H.264)</option>
+                    <option value="480p">480p SD MP4 (H.264)</option>
                   </>
                 ) : (
                   <>
-                    <option value="320 kbps (High)">320 kbps MP3</option>
+                    <option value="320 kbps (High)">320 kbps MP3 (★ Recommended)</option>
                     <option value="256 kbps (Medium)">256 kbps MP3</option>
                     <option value="128 kbps (Standard)">128 kbps MP3</option>
                     <option value="M4A (AAC High)">M4A (AAC)</option>

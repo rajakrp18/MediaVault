@@ -27,6 +27,23 @@ import ErrorRecoveryCard from './ErrorRecoveryCard';
 
 const EXTRA_AUDIO_PRESETS = ['M4A (AAC High)', 'WAV (Lossless)'];
 
+function getDefaultVideoQuality(infoData) {
+  if (infoData?.video_streams?.length > 0) {
+    const rec = infoData.video_streams.find((s) => s.recommended);
+    return rec ? rec.key : infoData.video_streams[0].key;
+  }
+  return infoData?.video_qualities?.[0] || 'Best Quality';
+}
+
+function formatStreamLabel(stream) {
+  const parts = [`${stream.resolution}`];
+  if (stream.fps) parts.push(`${stream.fps}fps`);
+  parts.push(`${stream.ext.toUpperCase()} (${stream.codec})`);
+  const est = stream.size_bytes > 0 ? ` ~${formatBytes(stream.size_bytes)}` : '';
+  const tag = stream.recommended ? ' ★ Recommended' : '';
+  return `${parts.join(' • ')}${est}${tag}`;
+}
+
 function fallbackYoutubePreview(url) {
   const m = (url || '').match(/(?:v=|youtu\.be\/|\/shorts\/)([A-Za-z0-9_-]{11})/);
   if (!m) return null;
@@ -99,8 +116,8 @@ export default function SingleDownloader({
 
       setMediaInfo(data.data);
       if (data.data.type === 'single') {
-        if (formatType === 'video' && data.data.video_qualities?.length > 0) {
-          setQuality(data.data.video_qualities[0]);
+        if (formatType === 'video') {
+          setQuality(getDefaultVideoQuality(data.data));
         } else if (formatType === 'audio' && data.data.audio_qualities?.length > 0) {
           setQuality(data.data.audio_qualities[0]);
         }
@@ -136,10 +153,22 @@ export default function SingleDownloader({
     }
   };
 
+  const selectedVideoStream =
+    formatType === 'video'
+      ? mediaInfo?.video_streams?.find((s) => s.key === quality) || null
+      : null;
+
   const selectedEstimatedBytes =
     formatType === 'video'
-      ? mediaInfo?.video_quality_sizes?.[quality] || 0
+      ? selectedVideoStream?.size_bytes || mediaInfo?.video_quality_sizes?.[quality] || 0
       : mediaInfo?.audio_quality_sizes?.[quality] || 0;
+
+  const targetSummaryLabel =
+    formatType === 'video'
+      ? selectedVideoStream
+        ? `${selectedVideoStream.resolution} ${selectedVideoStream.ext.toUpperCase()} (${selectedVideoStream.codec})`
+        : `MP4 Video (${quality})`
+      : `Audio (${quality})`;
 
   const handleStartDownload = async () => {
     if (!url.trim()) return;
@@ -445,7 +474,7 @@ export default function SingleDownloader({
                         type="button"
                         onClick={() => {
                           setFormatType('video');
-                          setQuality(mediaInfo.video_qualities?.[0] || 'Best Quality');
+                          setQuality(getDefaultVideoQuality(mediaInfo));
                         }}
                         className={`py-2.5 px-3 rounded-xl border text-xs font-semibold flex items-center justify-center gap-2 transition-all cursor-pointer ${
                           formatType === 'video'
@@ -454,7 +483,7 @@ export default function SingleDownloader({
                         }`}
                       >
                         <Video className="w-4 h-4 text-accent" />
-                        <span>Video (MP4)</span>
+                        <span>Video</span>
                       </button>
 
                       <button
@@ -477,7 +506,7 @@ export default function SingleDownloader({
 
                   <div>
                     <label className="block text-[11px] font-bold text-muted uppercase tracking-wider mb-2">
-                      Quality / Codec Preset
+                      Exact Quality, Format &amp; Codec
                     </label>
                     <select
                       value={quality}
@@ -485,19 +514,26 @@ export default function SingleDownloader({
                       className="select-studio w-full"
                     >
                       {formatType === 'video'
-                        ? (mediaInfo.video_qualities || ['Best Quality']).map((q) => {
-                            const est = mediaInfo?.video_quality_sizes?.[q];
-                            return (
-                              <option key={q} value={q}>
-                                {est ? `${q} (~${formatBytes(est)})` : q}
+                        ? mediaInfo.video_streams?.length > 0
+                          ? mediaInfo.video_streams.map((s) => (
+                              <option key={s.key} value={s.key}>
+                                {formatStreamLabel(s)}
                               </option>
-                            );
-                          })
+                            ))
+                          : (mediaInfo.video_qualities || ['Best Quality']).map((q) => {
+                              const est = mediaInfo?.video_quality_sizes?.[q];
+                              return (
+                                <option key={q} value={q}>
+                                  {est ? `${q} (~${formatBytes(est)})` : q}
+                                </option>
+                              );
+                            })
                         : audioOptions.map((q) => {
                             const est = mediaInfo?.audio_quality_sizes?.[q];
+                            const recTag = q.includes('320') ? ' ★ Recommended' : '';
                             return (
                               <option key={q} value={q}>
-                                {est ? `${q} (~${formatBytes(est)})` : q}
+                                {est ? `${q}${recTag} (~${formatBytes(est)})` : `${q}${recTag}`}
                               </option>
                             );
                           })}
@@ -505,11 +541,40 @@ export default function SingleDownloader({
                   </div>
                 </div>
 
+                {/* Codec Compatibility & Recommended Highlight */}
+                {formatType === 'video' && selectedVideoStream && (
+                  <div
+                    className={`px-3 py-2 rounded-xl border text-xs flex items-center gap-2 ${
+                      selectedVideoStream.recommended
+                        ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-500'
+                        : selectedVideoStream.codec === 'AV1'
+                          ? 'bg-amber-500/10 border-amber-500/25 text-amber-500'
+                          : 'bg-accent-soft text-body'
+                    }`}
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      {selectedVideoStream.recommended
+                        ? `Recommended: ${selectedVideoStream.codec} ${selectedVideoStream.ext.toUpperCase()} plays everywhere (VLC, Windows Media Player, macOS, mobile & browsers).`
+                        : selectedVideoStream.codec === 'AV1'
+                          ? `AV1 (${selectedVideoStream.ext.toUpperCase()}): high compression, but older VLC/media players may play audio only without an AV1 decoder.`
+                          : `${selectedVideoStream.codec} (${selectedVideoStream.ext.toUpperCase()}): high-resolution stream compatible with modern browsers & VLC.`}
+                    </span>
+                  </div>
+                )}
+
+                {formatType === 'audio' && quality.includes('320') && (
+                  <div className="px-3 py-2 rounded-xl border bg-emerald-500/10 border-emerald-500/25 text-emerald-500 text-xs flex items-center gap-2">
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>Recommended: 320 kbps MP3 with automatic ID3 tags &amp; embedded cover art.</span>
+                  </div>
+                )}
+
                 <div className="pt-3 flex flex-col sm:flex-row items-center justify-between gap-3 border-t border-subtle">
                   <span className="text-xs text-muted">
                     Target:{' '}
                     <strong className="text-heading font-semibold">
-                      {formatType === 'video' ? 'MP4 Video' : 'Audio'} ({quality})
+                      {targetSummaryLabel}
                     </strong>
                     {selectedEstimatedBytes > 0 && (
                       <span className="ml-2 font-mono-num text-accent">

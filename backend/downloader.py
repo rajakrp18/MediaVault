@@ -212,6 +212,91 @@ def _height_to_label(h: int) -> str:
     return f"{h}p"
 
 
+def _codec_family(vcodec: Optional[str]) -> str:
+    vc = (vcodec or "").lower()
+    if vc.startswith("avc") or "h264" in vc:
+        return "H.264"
+    if vc.startswith("vp9") or vc.startswith("vp09"):
+        return "VP9"
+    if vc.startswith("av01"):
+        return "AV1"
+    if vc.startswith("hev") or vc.startswith("hvc"):
+        return "HEVC"
+    return (vcodec or "Video").split(".")[0].upper()
+
+
+def _build_video_streams(
+    formats: List[Dict[str, Any]],
+    duration: float,
+    best_audio_bytes: int,
+) -> List[Dict[str, Any]]:
+    """Build a deduplicated list of selectable (resolution, container, codec) streams."""
+    best_by_combo: Dict[Tuple[int, str, str], Dict[str, Any]] = {}
+
+    for f in formats:
+        h = f.get("height")
+        vcodec = f.get("vcodec")
+        ext = (f.get("ext") or "mp4").lower()
+        fmt_id = str(f.get("format_id") or "").strip()
+        if not fmt_id or not h or not isinstance(h, int) or h < 360:
+            continue
+        if not vcodec or vcodec == "none":
+            continue
+
+        codec = _codec_family(vcodec)
+        est_v = _estimate_format_bytes(f, duration)
+        combo_key = (h, ext, codec)
+        prev = best_by_combo.get(combo_key)
+        # Prefer candidate with real filesize/bitrate data
+        score = (1 if est_v > 0 else 0, est_v, f.get("tbr") or 0)
+        if not prev or score > prev["_score"]:
+            needs_audio = f.get("acodec") in (None, "none")
+            total_est = (est_v + (best_audio_bytes if needs_audio else 0)) if est_v > 0 else 0
+            fps = f.get("fps")
+            best_by_combo[combo_key] = {
+                "_score": score,
+                "key": f"fmt:{fmt_id}:{ext}",
+                "format_id": fmt_id,
+                "height": h,
+                "resolution": _height_to_label(h),
+                "ext": ext,
+                "codec": codec,
+                "fps": int(round(fps)) if isinstance(fps, (int, float)) and fps > 30 else None,
+                "size_bytes": total_est,
+                "recommended": False,
+            }
+
+    codec_rank = {"H.264": 0, "VP9": 1, "HEVC": 2, "AV1": 3}
+    ext_rank = {"mp4": 0, "webm": 1}
+
+    streams = list(best_by_combo.values())
+    streams.sort(
+        key=lambda s: (
+            -s["height"],
+            ext_rank.get(s["ext"], 9),
+            codec_rank.get(s["codec"], 9),
+        )
+    )
+
+    for s in streams:
+        s.pop("_score", None)
+
+    # Highlight the best universally playable H.264 MP4 stream as Recommended
+    recommended = next(
+        (s for s in streams if s["ext"] == "mp4" and s["codec"] == "H.264"),
+        None,
+    )
+    if not recommended:
+        recommended = next(
+            (s for s in streams if s["ext"] == "mp4" and s["codec"] != "AV1"),
+            streams[0] if streams else None,
+        )
+    if recommended:
+        recommended["recommended"] = True
+
+    return streams
+
+
 def embed_id3_metadata(filepath: str, title: str, artist: str, thumbnail_url: str = None):
     """Embed ID3v2 tags (Title, Artist, Album, Cover Art) into exported MP3 file using Mutagen + Pillow."""
     if not filepath.endswith('.mp3') or not os.path.exists(filepath):
@@ -474,6 +559,8 @@ def fetch_media_info(url: str, cookies_txt: Optional[str] = None) -> Dict[str, A
                 if top_label in video_quality_sizes:
                     video_quality_sizes["Best Quality"] = video_quality_sizes[top_label]
 
+            video_streams = _build_video_streams(formats, duration, best_audio_bytes)
+
             audio_qualities = ["320 kbps (High)", "256 kbps (Medium)", "128 kbps (Standard)"]
             audio_quality_sizes: Dict[str, int] = {}
             if duration > 0:
@@ -496,6 +583,7 @@ def fetch_media_info(url: str, cookies_txt: Optional[str] = None) -> Dict[str, A
                 "view_count": info.get('view_count', 0),
                 "thumbnail": thumbnail,
                 "video_qualities": sorted_qualities,
+                "video_streams": video_streams,
                 "audio_qualities": audio_qualities,
                 "video_quality_sizes": video_quality_sizes,
                 "audio_quality_sizes": audio_quality_sizes,
@@ -663,6 +751,7 @@ def download_media_job(
         'nopart': True,  # Avoid .part rename locks on Windows
     }
 
+    target_container = 'mp4'
     if format_type == 'audio':
         bitrate = "320"
         if "256" in quality:
@@ -694,6 +783,20 @@ def download_media_job(
             'format': 'bestaudio/best',
             'postprocessors': postprocessors,
         })
+    elif quality.startswith("fmt:"):
+        parts = quality.split(":")
+        fmt_id = parts[1].strip() if len(parts) > 1 else ""
+        if not re.fullmatch(r"[A-Za-z0-9_+-]+", fmt_id):
+            raise ValueError("Invalid format ID selected")
+
+        req_ext = parts[2].strip().lower() if len(parts) > 2 else "mp4"
+        target_container = req_ext if req_ext in ("mp4", "webm", "mkv") else "mp4"
+
+        if target_container == "webm":
+            ydl_opts['format'] = f'{fmt_id}+bestaudio[ext=webm]/{fmt_id}+bestaudio/{fmt_id}'
+        else:
+            ydl_opts['format'] = f'{fmt_id}+bestaudio[ext=m4a]/{fmt_id}+bestaudio/{fmt_id}'
+        ydl_opts['merge_output_format'] = target_container
     else:
         height_limit = None
         if "2160" in quality or "4K" in quality:
@@ -773,8 +876,10 @@ def download_media_job(
 
         elif format_type == 'video':
             base_name = os.path.splitext(filename)[0]
-            if os.path.exists(base_name + '.mp4'):
-                filename = base_name + '.mp4'
+            candidate_exts = [target_container, 'mp4', 'webm', 'mkv']
+            matched = next((base_name + f'.{ce}' for ce in candidate_exts if os.path.exists(base_name + f'.{ce}')), None)
+            if matched:
+                filename = matched
             elif not os.path.exists(filename):
                 for f in os.listdir(DOWNLOADS_DIR):
                     if f.startswith(os.path.basename(base_name)[:30]):
