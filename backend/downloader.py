@@ -159,6 +159,10 @@ def get_yt_dlp_options(quiet=True, cookie_file_override: Optional[str] = None) -
     if shutil.which("node"):
         opts['js_runtimes'] = {'node': {}}
 
+    proxy_url = os.environ.get("YTDLP_PROXY", "").strip()
+    if proxy_url:
+        opts['proxy'] = proxy_url
+
     # Priority 1: Per-request client-supplied cookies.txt
     if cookie_file_override and os.path.exists(cookie_file_override):
         opts['cookiefile'] = cookie_file_override
@@ -451,9 +455,11 @@ def fetch_media_info(url: str, cookies_txt: Optional[str] = None) -> Dict[str, A
             video_quality_sizes: Dict[str, int] = {}
             for label in sorted_qualities:
                 candidates = video_tier_formats[label]
-                # Prefer mp4 containers (matches download format selector priority)
+                # Match download preference: H.264 (avc1) -> non-AV1 (VP9) -> any MP4 -> fallback
+                avc_candidates = [c for c in candidates if (c.get('vcodec') or '').startswith('avc')]
+                non_av1_candidates = [c for c in candidates if not (c.get('vcodec') or '').startswith('av01')]
                 mp4_candidates = [c for c in candidates if c.get('ext') == 'mp4']
-                pool = mp4_candidates if mp4_candidates else candidates
+                pool = avc_candidates or non_av1_candidates or mp4_candidates or candidates
                 best_fmt = max(pool, key=lambda c: _estimate_format_bytes(c, duration))
                 v_bytes = _estimate_format_bytes(best_fmt, duration)
                 if v_bytes > 0:
@@ -703,14 +709,23 @@ def download_media_job(
         elif "360" in quality:
             height_limit = 360
 
+        # Prefer universally playable H.264 (avc1) first, then VP9; avoid AV1 (av01) which breaks older VLC/players
+        ydl_opts['format_sort'] = ['res', 'vcodec:h264', 'vcodec:vp9', 'ext:mp4:m4a']
         if height_limit:
             ydl_opts['format'] = (
+                f'bestvideo[height<={height_limit}][vcodec!^=av01]+bestaudio[ext=m4a]/'
+                f'bestvideo[height<={height_limit}][vcodec!^=av01]+bestaudio/'
                 f'bestvideo[height<={height_limit}][ext=mp4]+bestaudio[ext=m4a]/'
                 f'bestvideo[height<={height_limit}]+bestaudio/'
                 f'best[height<={height_limit}]/best'
             )
         else:
-            ydl_opts['format'] = 'bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best'
+            ydl_opts['format'] = (
+                'bestvideo[vcodec!^=av01]+bestaudio[ext=m4a]/'
+                'bestvideo[vcodec!^=av01]+bestaudio/'
+                'bestvideo[ext=mp4]+bestaudio[ext=m4a]/'
+                'bestvideo+bestaudio/best'
+            )
 
         ydl_opts['merge_output_format'] = 'mp4'
 

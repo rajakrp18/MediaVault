@@ -21,6 +21,7 @@ from downloader import (
     IS_CLOUD,
     set_cookie_browser,
     get_cookie_browser,
+    _has_server_cookies_file,
 )
 
 logging.basicConfig(level=logging.INFO)
@@ -79,13 +80,7 @@ def health_check():
 
 @app.get("/api/settings")
 def get_settings():
-    backend_dir = os.path.dirname(__file__)
-    cookie_candidates = ["cookies.txt", "cookies", "youtube.com_cookies.txt", "www.youtube.com_cookies.txt"]
-    cookies_file_exists = any(
-        os.path.exists(os.path.join(backend_dir, f)) and
-        os.path.getsize(os.path.join(backend_dir, f)) > 100
-        for f in cookie_candidates
-    )
+    cookies_file_exists = bool(_has_server_cookies_file())
     return {
         "cookie_browser": get_cookie_browser(),
         "available_browsers": [] if IS_CLOUD else ["chrome", "firefox", "edge", "brave", "opera", "chromium", "vivaldi"],
