@@ -447,7 +447,8 @@ def fetch_media_info(url: str, cookies_txt: Optional[str] = None) -> Dict[str, A
 
     temp_cookie_path = _write_temp_cookies_file(cookies_txt)
     opts = get_yt_dlp_options(quiet=True, cookie_file_override=temp_cookie_path)
-    opts['extract_flat'] = True  # Fast flat extraction for instant playlist indexing
+    # 'in_playlist' resolves watch?v=...&list=... URLs into full flat playlist entries instead of a 0-track stub
+    opts['extract_flat'] = 'in_playlist'
     opts['skip_download'] = True
     opts['socket_timeout'] = 12
 
@@ -463,6 +464,14 @@ def fetch_media_info(url: str, cookies_txt: Optional[str] = None) -> Dict[str, A
             download=False,
             allow_cookieless_fallback=not bool(cookies_txt and cookies_txt.strip()),
         )
+        # Follow redirect stub if yt-dlp returned a playlist pointer (_type == 'url')
+        if info and info.get('_type') == 'url' and info.get('url'):
+            info, _ = _extract_info_with_fallback(
+                info['url'],
+                opts,
+                download=False,
+                allow_cookieless_fallback=not bool(cookies_txt and cookies_txt.strip()),
+            )
         if not info:
             raise ValueError("Unable to extract info from URL")
 
@@ -475,7 +484,7 @@ def fetch_media_info(url: str, cookies_txt: Optional[str] = None) -> Dict[str, A
 
         if is_playlist:
             entries = []
-            raw_entries = info.get('entries', [])
+            raw_entries = list(info.get('entries') or [])
             for idx, entry in enumerate(raw_entries):
                 if not entry:
                     continue
@@ -590,10 +599,11 @@ def fetch_media_info(url: str, cookies_txt: Optional[str] = None) -> Dict[str, A
                 "url": info.get('webpage_url', clean_url)
             }
 
-        if len(_INFO_CACHE) >= _INFO_CACHE_MAX:
-            oldest_key = min(_INFO_CACHE.keys(), key=lambda k: _INFO_CACHE[k][0])
-            _INFO_CACHE.pop(oldest_key, None)
-        _INFO_CACHE[cache_key] = (now, result)
+        if result.get("type") != "playlist" or result.get("item_count", 0) > 0:
+            if len(_INFO_CACHE) >= _INFO_CACHE_MAX:
+                oldest_key = min(_INFO_CACHE.keys(), key=lambda k: _INFO_CACHE[k][0])
+                _INFO_CACHE.pop(oldest_key, None)
+            _INFO_CACHE[cache_key] = (now, result)
         return result
 
     except yt_dlp.utils.DownloadError as e:
